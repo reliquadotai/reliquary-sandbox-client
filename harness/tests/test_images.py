@@ -1,0 +1,65 @@
+"""Images in an env server's observation: placeholders and parts, and the Qwen3.5 rendering of them."""
+
+import base64
+import io
+import json
+import os
+
+import pytest
+
+from reliquary_harness.images import content_parts, split_images
+
+
+def _png(color=(255, 0, 0), size=(56, 56)) -> str:
+    from PIL import Image
+
+    out = io.BytesIO()
+    Image.new("RGB", size, color).save(out, format="PNG")
+    return base64.b64encode(out.getvalue()).decode()
+
+
+def test_images_become_placeholders_in_canonical_order():
+    pytest.importorskip("PIL")
+    a, b = _png((255, 0, 0)), _png((0, 0, 255))
+    text = json.dumps({"z": f"data:image/png;base64,{a}", "a": {"type": "image", "data": b, "mime": "image/png"},
+                       "url": "https://example.org", "done": False})
+    stripped, images = split_images(text)
+    assert json.loads(stripped) == {"a": "<image 1>", "done": False, "url": "https://example.org", "z": "<image 2>"}
+    assert images == [f"data:image/png;base64,{b}", f"data:image/png;base64,{a}"]
+    parts = content_parts(text)
+    assert parts[0] == {"type": "text", "text": stripped} and [p["type"] for p in parts[1:]] == ["image", "image"]
+
+
+def test_text_without_images_is_unchanged():
+    for text in ('{"observation": {"total": 3}}', "plain text", '{"x": "data:text/plain;base64,QQ=="}'):
+        assert content_parts(text) == text and split_images(text) == (text, [])
+
+
+QWEN35 = os.environ.get("RELIQUARY_QWEN35_PROCESSOR")
+
+
+@pytest.mark.skipif(not QWEN35, reason="set RELIQUARY_QWEN35_PROCESSOR to a Qwen3.5 tokenizer+processor dir")
+def test_the_vl_harness_renders_an_observation_image_as_vision_tokens():
+    from renderers import create_renderer
+    from renderers.configs import Qwen35RendererConfig
+    from transformers import AutoProcessor, AutoTokenizer
+
+    from reliquary_harness.qwen import QwenTurnRenderer
+    from reliquary_harness.spec import OPENENV_STEP_VL_V1
+
+    tokenizer = AutoTokenizer.from_pretrained(QWEN35)
+    renderer = create_renderer(tokenizer, Qwen35RendererConfig(enable_thinking=False))
+    renderer._processor = AutoProcessor.from_pretrained(QWEN35)
+    turns = QwenTurnRenderer(renderer, ("step",), spec=OPENENV_STEP_VL_V1)
+    prompt = turns.initial_ids("Click the red square.")
+    completion = tokenizer.encode('<tool_call>\n<function=step>\n<parameter=x>\n1\n</parameter>\n</function>\n'
+                                  '</tool_call><|im_end|>', add_special_tokens=False)
+    observation = json.dumps({"observation": {"screenshot": f"data:image/png;base64,{_png()}"}, "reward": 0,
+                              "done": False})
+    following = turns.next_prompt(prompt, completion, [observation])
+    assert following is not None and following[:len(prompt)] == prompt
+    image_pad = tokenizer.convert_tokens_to_ids("<|image_pad|>")
+    assert following.count(image_pad) > 0
+    data = turns.multi_modal_data
+    assert data is not None and len(data.mm_items.get("image", [])) == 1
+    assert "<image 1>" in tokenizer.decode(following[len(prompt) + len(completion):])

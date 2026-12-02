@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any
 
 IMPLEMENTATION_FILES = ("spec.py", "qwen.py", "loop.py", "engine.py", "variant.py", "mini.py", "openhands.py",
-                        "claude_code.py", "codex.py", "codex_patch.py", "terminus.py")
+                        "claude_code.py", "codex.py", "codex_patch.py", "terminus.py", "images.py")
 """The package modules whose source the digest covers: they decide every token."""
 
 
@@ -505,9 +505,20 @@ def _openenv_step_v1() -> HarnessSpec:
 
 OPENENV_STEP_V1 = _openenv_step_v1()
 
+
+def _openenv_step_vl_v1() -> HarnessSpec:
+    """`openenv-step@1` for a vision model: the Qwen3.5 renderer, tool outputs holding images shown as images
+    (`images.content_parts`: the JSON with `<image k>` placeholders, then the images)."""
+    return dataclasses.replace(
+        OPENENV_STEP_V1, id="openenv-step-vl", renderer="renderers:qwen35@0.1.11",
+        observation={**OPENENV_STEP_V1.observation, "images": "openenv-json"})
+
+
+OPENENV_STEP_VL_V1 = _openenv_step_vl_v1()
+
 SPECS: dict[str, HarnessSpec] = {spec.key: spec for spec in (BASH_VF_B2E4E81, BASH_SURFACE_V1, MINI_SWE_V2,
                                                                OPENHANDS_XML_V1, CLAUDE_CODE_V1, CODEX_V1,
-                                                               TERMINUS_2_V1, OPENENV_STEP_V1)}
+                                                               TERMINUS_2_V1, OPENENV_STEP_V1, OPENENV_STEP_VL_V1)}
 
 
 def get_spec(harness_id: str, version: str) -> HarnessSpec:
@@ -530,7 +541,7 @@ def digest_refusal(harness_id: str, version: str, digest: str) -> str | None:
     return None
 
 
-__all__ = ["BASH_SENTENCE", "BASH_SURFACE_V1", "MINI_SWE_V2", "OPENENV_STEP_V1", "STEP_TOOL", "TERMINUS_2_V1", "BASH_TOOL", "BASH_VF_B2E4E81", "OBSERVATION_FORMATS",
+__all__ = ["BASH_SENTENCE", "BASH_SURFACE_V1", "MINI_SWE_V2", "OPENENV_STEP_V1", "OPENENV_STEP_VL_V1", "STEP_TOOL", "TERMINUS_2_V1", "BASH_TOOL", "BASH_VF_B2E4E81", "OBSERVATION_FORMATS",
            "decorate_observation", "CAPABILITY_NOTICE", "EDIT_SENTENCE", "EDIT_TOOL",
            "HarnessSpec", "SPECS", "VERIFIERS_COMMIT", "canonical_json", "digest_refusal", "get_spec",
            "harness_digest", "implementation_sha256"]

@@ -117,6 +117,10 @@ class QwenTurnRenderer:
         for added in (getattr(self._tokenizer, "added_tokens_decoder", {}) or {}).values():
             literals.add(str(getattr(added, "content", added)))
         self._literals = tuple(sorted(t for t in literals if t))
+        # A harness that shows images (`observation.images`): tool outputs holding images become content parts,
+        # and the images rendered so far ride along with the prompt ids (`multi_modal_data`).
+        self._images = bool(spec.observation.get("images"))
+        self.multi_modal_data = None
 
     @property
     def renderer(self):
@@ -262,15 +266,23 @@ class QwenTurnRenderer:
         if self._text:
             return [{"role": "user", "content": text} for text in observations]
         as_user = getattr(self._translator, "user_message", None) or (lambda text: False)
+        if self._images:
+            from .images import content_parts
         return [{"role": "user", "content": text} if as_user(text)
-                else {"role": "tool", "tool_call_id": f"call_{i}", "content": text}
+                else {"role": "tool", "tool_call_id": f"call_{i}",
+                      "content": content_parts(text) if self._images else text}
                 for i, text in enumerate(observations)]
 
     @_locked
     def next_prompt(self, prompt_ids, completion_ids, observations) -> list[int] | None:
+        extra = {"previous_multi_modal_data": self.multi_modal_data} if self._images else {}
         rendered = self._r.bridge_to_next_turn(list(prompt_ids), list(completion_ids),
-                                               self.tool_messages(observations), tools=self._shown_tools)
-        return None if rendered is None else [int(t) for t in rendered.token_ids]
+                                               self.tool_messages(observations), tools=self._shown_tools, **extra)
+        if rendered is None:
+            return None
+        if self._images and getattr(rendered, "multi_modal_data", None) is not None:
+            self.multi_modal_data = rendered.multi_modal_data
+        return [int(t) for t in rendered.token_ids]
 
     def _tail(self, ids) -> list[int]:
         """The ids after the last <|im_start|>: role line, and any opened <think>."""
