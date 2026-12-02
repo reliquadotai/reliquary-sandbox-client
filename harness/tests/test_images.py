@@ -6,7 +6,6 @@ import json
 import os
 
 import pytest
-
 from reliquary_harness.images import content_parts, split_images
 
 
@@ -40,12 +39,11 @@ QWEN35 = os.environ.get("RELIQUARY_QWEN35_PROCESSOR")
 
 @pytest.mark.skipif(not QWEN35, reason="set RELIQUARY_QWEN35_PROCESSOR to a Qwen3.5 tokenizer+processor dir")
 def test_the_vl_harness_renders_an_observation_image_as_vision_tokens():
+    from reliquary_harness.qwen import QwenTurnRenderer
+    from reliquary_harness.spec import OPENENV_STEP_VL_V1
     from renderers import create_renderer
     from renderers.configs import Qwen35RendererConfig
     from transformers import AutoProcessor, AutoTokenizer
-
-    from reliquary_harness.qwen import QwenTurnRenderer
-    from reliquary_harness.spec import OPENENV_STEP_VL_V1
 
     tokenizer = AutoTokenizer.from_pretrained(QWEN35)
     renderer = create_renderer(tokenizer, Qwen35RendererConfig(enable_thinking=False))
