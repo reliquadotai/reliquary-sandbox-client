@@ -117,6 +117,13 @@ class QwenTurnRenderer:
         for added in (getattr(self._tokenizer, "added_tokens_decoder", {}) or {}).values():
             literals.add(str(getattr(added, "content", added)))
         self._literals = tuple(sorted(t for t in literals if t))
+        # A harness that shows images (`observation.images`): tool outputs holding images become content parts,
+        # and the images rendered so far ride along with the prompt ids (`multi_modal_data`).
+        self._images = bool(spec.observation.get("images"))
+        self.multi_modal_data = None
+        self.images: list[str] = []
+        """The episode's images so far (data URIs), in prompt order: what an engine is passed with the prompt."""
+        self.image_pad_id = int(renderer._token_id("<|image_pad|>")) if self._images else None
 
     @property
     def renderer(self):
@@ -140,9 +147,20 @@ class QwenTurnRenderer:
     def initial_ids(self, prompt: str) -> list[int]:
         # A harness without a system prompt (terminus) sends none: the template's default stands.
         system = [{"role": "system", "content": self._system_prompt}] if self._system_prompt else []
+        content: Any = self.spec.user_prompt(prompt)
+        if self._images:
+            # A new episode: its images start with the ones its task prompt holds (shown as images, not text).
+            from .images import prompt_images
+
+            stripped, images = prompt_images(content)
+            self.images, self.multi_modal_data = list(images), None
+            if images:
+                content = [{"type": "text", "text": stripped}, *({"type": "image", "image": uri} for uri in images)]
         rendered = self._r.render(
-            [*system, {"role": "user", "content": self.spec.user_prompt(prompt)}],
+            [*system, {"role": "user", "content": content}],
             tools=self._shown_tools, add_generation_prompt=True)
+        if self._images and self.images:
+            self.multi_modal_data = getattr(rendered, "multi_modal_data", None)
         return [int(t) for t in rendered.token_ids]
 
     def canonical_name(self, name: str) -> str:
@@ -262,15 +280,27 @@ class QwenTurnRenderer:
         if self._text:
             return [{"role": "user", "content": text} for text in observations]
         as_user = getattr(self._translator, "user_message", None) or (lambda text: False)
+        if self._images:
+            from .images import content_parts
         return [{"role": "user", "content": text} if as_user(text)
-                else {"role": "tool", "tool_call_id": f"call_{i}", "content": text}
+                else {"role": "tool", "tool_call_id": f"call_{i}",
+                      "content": content_parts(text) if self._images else text}
                 for i, text in enumerate(observations)]
 
     @_locked
     def next_prompt(self, prompt_ids, completion_ids, observations) -> list[int] | None:
+        extra = {"previous_multi_modal_data": self.multi_modal_data} if self._images else {}
         rendered = self._r.bridge_to_next_turn(list(prompt_ids), list(completion_ids),
-                                               self.tool_messages(observations), tools=self._shown_tools)
-        return None if rendered is None else [int(t) for t in rendered.token_ids]
+                                               self.tool_messages(observations), tools=self._shown_tools, **extra)
+        if rendered is None:
+            return None
+        if self._images and getattr(rendered, "multi_modal_data", None) is not None:
+            from .images import split_images
+
+            self.multi_modal_data = rendered.multi_modal_data
+            for text in observations:
+                self.images.extend(split_images(text)[1])
+        return [int(t) for t in rendered.token_ids]
 
     def _tail(self, ids) -> list[int]:
         """The ids after the last <|im_start|>: role line, and any opened <think>."""
@@ -359,8 +389,8 @@ class QwenTurnRenderer:
 def build_renderer(checkpoint_dir: str, spec: HarnessSpec = BASH_VF_B2E4E81):
     """The pinned `renderers` renderer for this checkpoint's tokenizer, as verifiers' train
     client builds it (`create_renderer(load_tokenizer(model), Qwen38RendererConfig())`)."""
-    if spec.renderer != "renderers:qwen38@0.1.11":
-        raise ValueError(f"{spec.key} renders with {spec.renderer}, not the Qwen3.8 renderer")
+    if spec.renderer not in ("renderers:qwen38@0.1.11", "renderers:qwen35@0.1.11"):
+        raise ValueError(f"{spec.key} renders with {spec.renderer}, not a Qwen3.8 or Qwen3.5 renderer")
     # The digest pins this package's sources, not the renderer's: another `renderers` release
     # renders or bridges other tokens (0.1.12 refuses to bridge a turn closed inside its reasoning).
     from importlib.metadata import version
@@ -370,9 +400,16 @@ def build_renderer(checkpoint_dir: str, spec: HarnessSpec = BASH_VF_B2E4E81):
         raise ValueError(f"{spec.key} renders with renderers=={RENDERERS_VERSION}, not the installed {installed}")
     from renderers import create_renderer
     from renderers.base import load_tokenizer
-    from renderers.configs import Qwen38RendererConfig
+    from renderers.configs import Qwen35RendererConfig, Qwen38RendererConfig
 
-    return create_renderer(load_tokenizer(checkpoint_dir), Qwen38RendererConfig())
+    if spec.renderer == "renderers:qwen38@0.1.11":
+        return create_renderer(load_tokenizer(checkpoint_dir), Qwen38RendererConfig())
+    renderer = create_renderer(load_tokenizer(checkpoint_dir), Qwen35RendererConfig())
+    if spec.observation.get("images"):  # the checkpoint's own image processor: the pixels its vision tower reads
+        from transformers import AutoProcessor
+
+        renderer._processor = AutoProcessor.from_pretrained(checkpoint_dir)
+    return renderer
 
 
 def load_turn_renderer(checkpoint_dir: str, tools=("bash", "edit"), *, spec: HarnessSpec = BASH_VF_B2E4E81,
