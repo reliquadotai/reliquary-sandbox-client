@@ -166,7 +166,7 @@ def test_a_changed_bash_harness_is_refused():
 
 async def test_the_episode_is_finished_even_when_the_run_cannot_start(tmp_path, monkeypatch):
     from episode_fixtures import IMAGE, budgets
-    from gateway_fixtures import fake_gateway
+    fake_gateway = pytest.importorskip("gateway_fixtures").fake_gateway  # the gateway's own repository
     from verifiers.v1.clients import ModelContext
     from verifiers.v1.configs.client import EvalClientConfig
 
@@ -189,7 +189,7 @@ async def test_the_episode_is_finished_even_when_the_run_cannot_start(tmp_path, 
 
 async def test_the_offered_tools_are_record_zeros(tmp_path, monkeypatch):
     from episode_fixtures import IMAGE, budgets
-    from gateway_fixtures import fake_gateway
+    fake_gateway = pytest.importorskip("gateway_fixtures").fake_gateway  # the gateway's own repository
     from verifiers.v1.clients import ModelContext
     from verifiers.v1.configs.client import EvalClientConfig
 

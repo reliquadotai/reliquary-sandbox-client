@@ -74,7 +74,10 @@ def test_verifiers_and_the_whole_sdk_import_in_one_process():
         import reliquary_sandbox
         from reliquary_sandbox import AsyncSandboxClient  # noqa: F401
         from reliquary_sandbox import rpc_command_session  # noqa: F401
-        import reliquary_sandbox_service.episodes.local_gateway  # noqa: F401
+        try:  # the gateway, where it is installed
+            import reliquary_sandbox_service.episodes.local_gateway  # noqa: F401
+        except ModuleNotFoundError:
+            pass
         import reliquary_sandbox_verifiers  # noqa: F401
     """)
     assert result.returncode == 0, result.stderr
