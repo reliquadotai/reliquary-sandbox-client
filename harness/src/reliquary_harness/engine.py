@@ -71,9 +71,11 @@ class GenerateEngine:
         sampling = dict(self._sampling)
         if bridged_from is not None:
             sampling["routed_experts_prompt_start"] = max(int(bridged_from) - 1, 0)
+        # A turn whose prompt holds images (a vision harness): the renderer's images go with the ids.
+        images = getattr(self._renderer, "multi_modal_data", None) if getattr(self._renderer, "images", None) else None
         try:
             result = await generate(client=self._client, renderer=self._renderer.renderer, messages=[],
-                                    model=self.model, prompt_ids=list(prompt_ids),
+                                    model=self.model, prompt_ids=list(prompt_ids), multi_modal_data=images,
                                     tools=self._renderer.tools or None, sampling_params=sampling,
                                     extra_headers={SESSION_ID_HEADER: session_id})
         except OverlongPromptError as exc:
