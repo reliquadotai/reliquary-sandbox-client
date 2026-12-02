@@ -483,9 +483,31 @@ def _terminus_2_v1() -> HarnessSpec:
 TERMINUS_2_V1 = _terminus_2_v1()
 """Harbor's Terminus 2 (JSON), the Terminal-Bench 2.x reference agent, on the canonical bash (`terminus.py`)."""
 
+STEP_SENTENCE = ("You are an agent acting in an environment. You have access to a step tool: each call sends one "
+                 "action to the environment, as the action object the task describes, and returns the environment's "
+                 "answer (its observation, its reward and whether the episode is done). Stop when the episode is done.")
+STEP_TOOL = {"type": "function", "function": {
+    "name": "step",
+    "description": "Send one action to the environment and return its observation, reward and done flag. The "
+                   "arguments are the action object, with the fields the task's action schema names.",
+    "parameters": {"type": "object", "properties": {}, "additionalProperties": True}}}
+
+
+def _openenv_step_v1() -> HarnessSpec:
+    """An env server's episode (an OpenEnv task): one `step` tool whose arguments are the action; the action's
+    schema is in the task's prompt (it differs per env, the spec does not)."""
+    return dataclasses.replace(
+        BASH_VF_B2E4E81, id="openenv-step", version="1", family="openenv", tools=(STEP_TOOL,),
+        tool_sets=(("step",),), system_prompt={"fragments": {"step": STEP_SENTENCE}, "join": " "},
+        observation={**BASH_VF_B2E4E81.observation, "tools_versions": ["reliquary-tools/2"]},
+        upstream={})
+
+
+OPENENV_STEP_V1 = _openenv_step_v1()
+
 SPECS: dict[str, HarnessSpec] = {spec.key: spec for spec in (BASH_VF_B2E4E81, BASH_SURFACE_V1, MINI_SWE_V2,
                                                                OPENHANDS_XML_V1, CLAUDE_CODE_V1, CODEX_V1,
-                                                               TERMINUS_2_V1)}
+                                                               TERMINUS_2_V1, OPENENV_STEP_V1)}
 
 
 def get_spec(harness_id: str, version: str) -> HarnessSpec:
@@ -508,7 +530,7 @@ def digest_refusal(harness_id: str, version: str, digest: str) -> str | None:
     return None
 
 
-__all__ = ["BASH_SENTENCE", "BASH_SURFACE_V1", "MINI_SWE_V2", "TERMINUS_2_V1", "BASH_TOOL", "BASH_VF_B2E4E81", "OBSERVATION_FORMATS",
+__all__ = ["BASH_SENTENCE", "BASH_SURFACE_V1", "MINI_SWE_V2", "OPENENV_STEP_V1", "STEP_TOOL", "TERMINUS_2_V1", "BASH_TOOL", "BASH_VF_B2E4E81", "OBSERVATION_FORMATS",
            "decorate_observation", "CAPABILITY_NOTICE", "EDIT_SENTENCE", "EDIT_TOOL",
            "HarnessSpec", "SPECS", "VERIFIERS_COMMIT", "canonical_json", "digest_refusal", "get_spec",
            "harness_digest", "implementation_sha256"]
