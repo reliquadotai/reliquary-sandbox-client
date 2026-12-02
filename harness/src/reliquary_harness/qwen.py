@@ -378,8 +378,8 @@ class QwenTurnRenderer:
 def build_renderer(checkpoint_dir: str, spec: HarnessSpec = BASH_VF_B2E4E81):
     """The pinned `renderers` renderer for this checkpoint's tokenizer, as verifiers' train
     client builds it (`create_renderer(load_tokenizer(model), Qwen38RendererConfig())`)."""
-    if spec.renderer != "renderers:qwen38@0.1.11":
-        raise ValueError(f"{spec.key} renders with {spec.renderer}, not the Qwen3.8 renderer")
+    if spec.renderer not in ("renderers:qwen38@0.1.11", "renderers:qwen35@0.1.11"):
+        raise ValueError(f"{spec.key} renders with {spec.renderer}, not a Qwen3.8 or Qwen3.5 renderer")
     # The digest pins this package's sources, not the renderer's: another `renderers` release
     # renders or bridges other tokens (0.1.12 refuses to bridge a turn closed inside its reasoning).
     from importlib.metadata import version
@@ -389,9 +389,16 @@ def build_renderer(checkpoint_dir: str, spec: HarnessSpec = BASH_VF_B2E4E81):
         raise ValueError(f"{spec.key} renders with renderers=={RENDERERS_VERSION}, not the installed {installed}")
     from renderers import create_renderer
     from renderers.base import load_tokenizer
-    from renderers.configs import Qwen38RendererConfig
+    from renderers.configs import Qwen35RendererConfig, Qwen38RendererConfig
 
-    return create_renderer(load_tokenizer(checkpoint_dir), Qwen38RendererConfig())
+    if spec.renderer == "renderers:qwen38@0.1.11":
+        return create_renderer(load_tokenizer(checkpoint_dir), Qwen38RendererConfig())
+    renderer = create_renderer(load_tokenizer(checkpoint_dir), Qwen35RendererConfig())
+    if spec.observation.get("images"):  # the checkpoint's own image processor: the pixels its vision tower reads
+        from transformers import AutoProcessor
+
+        renderer._processor = AutoProcessor.from_pretrained(checkpoint_dir)
+    return renderer
 
 
 def load_turn_renderer(checkpoint_dir: str, tools=("bash", "edit"), *, spec: HarnessSpec = BASH_VF_B2E4E81,

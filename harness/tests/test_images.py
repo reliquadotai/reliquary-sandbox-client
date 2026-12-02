@@ -66,3 +66,13 @@ def test_the_vl_harness_renders_an_observation_image_as_vision_tokens():
     assert len(turns.images) == 1 and turns.image_pad_id == image_pad
     collapsed = engine_prompt(following, image_pad)
     assert collapsed.count(image_pad) == 1 and len(following) - len(collapsed) == following.count(image_pad) - 1
+
+
+@pytest.mark.skipif(not QWEN35, reason="set RELIQUARY_QWEN35_PROCESSOR to a Qwen3.5 tokenizer+processor dir")
+def test_the_vl_harness_loads_its_renderer_and_processor_from_the_checkpoint():
+    from reliquary_harness.qwen import load_turn_renderer
+    from reliquary_harness.spec import OPENENV_STEP_VL_V1
+
+    turns = load_turn_renderer(QWEN35, ("step",), spec=OPENENV_STEP_VL_V1)
+    assert turns.renderer._processor is not None and turns.image_pad_id is not None
+    assert turns.initial_ids("hello")
