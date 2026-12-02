@@ -24,7 +24,10 @@ then run the command on the miner's own host. So an empty output renders as NO_O
 Whitespace-only output does too: Qwen's chat template strips tool content, so "\n" would
 reach the model as an empty tool response.
 
-Format `reliquary-observation/1`, for tools version `reliquary-tools/1`, a function of
+Tools version `reliquary-tools/2` adds the tool `step` (one action sent to an env server, whose output is the
+server's answer as canonical JSON) and renders exactly as `reliquary-tools/1`.
+
+Format `reliquary-observation/1`, for tools versions `reliquary-tools/1` and `/2`, a function of
 the signed body's `tool`, `output`, `truncated` and `timed_out` only:
 * NO_OUTPUT in place of the output when the output is empty or whitespace only
   (`output.strip() == ""`), otherwise the output as recorded (stdout then stderr, UTF-8 with replacement; container-runtime
@@ -44,7 +47,16 @@ from typing import Any
 from .attest.canonical import CanonicalError, canonical_json
 
 OBSERVATION_FORMAT = "reliquary-observation/1"
-TOOLS_VERSIONS = frozenset({"reliquary-tools/1"})
+TOOLS_VERSIONS = frozenset({"reliquary-tools/1", "reliquary-tools/2"})
+ENV_STEP_TOOL = "step"
+
+
+def tools_version(tools: Collection[str]) -> str:
+    """The tools version record 0 carries for an episode offering `tools`: reliquary-tools/2 when it offers the
+    env server's `step` (an OpenEnv task: the agent's only tool), else reliquary-tools/1. Both render alike."""
+    return "reliquary-tools/2" if ENV_STEP_TOOL in tools else "reliquary-tools/1"
+
+
 MAX_ARGUMENT_BYTES = 120 * 1024
 """Canonical size limit of one call's arguments, inclusive. Fixed, not configurable: the
 gateway imports this constant. Below one argv element's kernel limit (128 KiB)."""

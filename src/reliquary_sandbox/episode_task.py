@@ -18,7 +18,8 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-TOOLS = frozenset({"bash", "edit"})
+# `step`: one action sent to an env server (an OpenEnv task); its episodes carry tools version reliquary-tools/2.
+TOOLS = frozenset({"bash", "edit", "step"})
 IMAGE_DIGEST = re.compile(r"[^@\s]+@sha256:[0-9a-f]{64}")
 VERIFIERS_ENTRY_PREFIX = "verifiers:"
 VERIFIERS_ENTRY = re.compile(r"verifiers:(?P<id>[a-z][a-z0-9_-]{0,127})"
