@@ -61,3 +61,8 @@ def test_the_vl_harness_renders_an_observation_image_as_vision_tokens():
     data = turns.multi_modal_data
     assert data is not None and len(data.mm_items.get("image", [])) == 1
     assert "<image 1>" in tokenizer.decode(following[len(prompt) + len(completion):])
+    from reliquary_harness.images import engine_prompt
+
+    assert len(turns.images) == 1 and turns.image_pad_id == image_pad
+    collapsed = engine_prompt(following, image_pad)
+    assert collapsed.count(image_pad) == 1 and len(following) - len(collapsed) == following.count(image_pad) - 1

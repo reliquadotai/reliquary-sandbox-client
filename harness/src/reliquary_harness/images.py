@@ -61,4 +61,21 @@ def content_parts(text: str) -> str | list[dict[str, Any]]:
     return [{"type": "text", "text": stripped}, *({"type": "image", "image": uri} for uri in images)]
 
 
-__all__ = ["MAX_IMAGES", "content_parts", "split_images"]
+def engine_prompt(ids: list[int], image_pad_id: int) -> list[int]:
+    """What a vLLM engine is given for a prompt holding images: each run of image placeholder tokens collapsed to
+    one, which the engine expands again from the images it is passed (measured on vLLM 0.29 with Qwen3.5: the
+    engine's prompt then equals the rendered one, token for token)."""
+    return [t for i, t in enumerate(ids) if not (t == image_pad_id and i > 0 and ids[i - 1] == image_pad_id)]
+
+
+def decode_image(uri: str):
+    """A data URI's image, as an engine takes it (PIL, RGB)."""
+    import base64
+    import io
+
+    from PIL import Image
+
+    return Image.open(io.BytesIO(base64.b64decode(uri.split(",", 1)[1]))).convert("RGB")
+
+
+__all__ = ["MAX_IMAGES", "content_parts", "decode_image", "engine_prompt", "split_images"]

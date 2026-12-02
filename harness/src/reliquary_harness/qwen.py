@@ -121,6 +121,9 @@ class QwenTurnRenderer:
         # and the images rendered so far ride along with the prompt ids (`multi_modal_data`).
         self._images = bool(spec.observation.get("images"))
         self.multi_modal_data = None
+        self.images: list[str] = []
+        """The episode's images so far (data URIs), in prompt order: what an engine is passed with the prompt."""
+        self.image_pad_id = int(renderer._token_id("<|image_pad|>")) if self._images else None
 
     @property
     def renderer(self):
@@ -281,7 +284,11 @@ class QwenTurnRenderer:
         if rendered is None:
             return None
         if self._images and getattr(rendered, "multi_modal_data", None) is not None:
+            from .images import split_images
+
             self.multi_modal_data = rendered.multi_modal_data
+            for text in observations:
+                self.images.extend(split_images(text)[1])
         return [int(t) for t in rendered.token_ids]
 
     def _tail(self, ids) -> list[int]:
