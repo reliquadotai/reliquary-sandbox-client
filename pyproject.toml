@@ -1,5 +1,5 @@
 [project]
-name = "reliquary-sandbox-client"
+name = "reliquary-sandbox"
 version = "0.1.0"
 description = "The public side of Reliquary's signed-episode sandboxes: SDK client, receipt verification, observation rendering, env identities and the verifiers bridge"
 readme = "README.md"

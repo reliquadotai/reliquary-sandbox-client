@@ -13,14 +13,14 @@ def _dists(owned: dict[str, list[str]]):
 
 
 def test_the_owning_distribution_is_named(monkeypatch):
-    owned = {"reliquary-sandbox-client": ["pkg/__init__.py", "pkg/bridge.py"],
-             "reliquary-sandbox": ["pkg/customer.py"]}
+    owned = {"reliquary-sandbox": ["pkg/__init__.py", "pkg/bridge.py"],
+             "reliquary-sandbox-gateway": ["pkg/customer.py"]}
     monkeypatch.setattr(importlib.metadata, "distribution", _dists(owned))
-    names = ["reliquary-sandbox-client", "reliquary-sandbox"]
-    assert registry._owner("pkg.customer", names) == "reliquary-sandbox"
-    assert registry._owner("pkg.bridge", names) == "reliquary-sandbox-client"
-    assert registry._owner("pkg", names) == "reliquary-sandbox-client"
-    assert registry._owner("pkg.unknown", names) == "reliquary-sandbox-client"
+    names = ["reliquary-sandbox", "reliquary-sandbox-gateway"]
+    assert registry._owner("pkg.customer", names) == "reliquary-sandbox-gateway"
+    assert registry._owner("pkg.bridge", names) == "reliquary-sandbox"
+    assert registry._owner("pkg", names) == "reliquary-sandbox"
+    assert registry._owner("pkg.unknown", names) == "reliquary-sandbox"
 
 
 def test_a_single_distribution_is_named_without_reading_its_record(monkeypatch):

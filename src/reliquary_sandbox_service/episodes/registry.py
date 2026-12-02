@@ -68,7 +68,7 @@ def _installed_python_files(name: str, top: str) -> list[tuple[str, bytes]]:
 
 def _owner(module: str, distributions: list[str]) -> str:
     """The distribution whose RECORD holds `module`'s file. Several distributions can
-    share a top-level package (reliquary-sandbox-client and the gateway's reliquary-sandbox
+    share a top-level package (this client and the gateway, reliquary-sandbox-gateway,
     install files side by side in `reliquary_sandbox_verifiers`); the first listed is
     taken only when none of them records the file."""
     if len(distributions) > 1:
