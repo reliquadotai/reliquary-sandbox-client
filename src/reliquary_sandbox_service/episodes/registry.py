@@ -66,12 +66,27 @@ def _installed_python_files(name: str, top: str) -> list[tuple[str, bytes]]:
     return found
 
 
+def _owner(module: str, distributions: list[str]) -> str:
+    """The distribution whose RECORD holds `module`'s file. Several distributions can
+    share a top-level package (reliquary-sandbox-client and the gateway's reliquary-sandbox
+    install files side by side in `reliquary_sandbox_verifiers`); the first listed is
+    taken only when none of them records the file."""
+    if len(distributions) > 1:
+        stem = module.replace(".", "/")
+        wanted = {f"{stem}.py", f"{stem}/__init__.py"}
+        for name in distributions:
+            files = importlib.metadata.distribution(name).files or ()
+            if any(str(f).replace("\\", "/") in wanted for f in files):
+                return name
+    return distributions[0]
+
+
 def _package_of(entry: str) -> str:
     module = entry.split(":", 1)[0]
     top = module.split(".", 1)[0]
     distributions = importlib.metadata.packages_distributions().get(top, [])
     if distributions:
-        name = distributions[0]
+        name = _owner(module, distributions)
     else:
         # An editable install maps no module to its distribution: find it by name.
         try:
