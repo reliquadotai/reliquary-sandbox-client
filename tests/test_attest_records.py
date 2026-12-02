@@ -235,3 +235,20 @@ def test_the_known_tools_are_the_tasks_tools():
     from reliquary_sandbox.episode_task import TOOLS as TASK_TOOLS
 
     assert TOOLS == TASK_TOOLS
+
+
+def test_step_comes_alone_and_with_its_tools_version():
+    import dataclasses
+
+    from reliquary_sandbox.attest.records import STEP_TOOLS_VERSION, OpenBody, RecordError
+
+    fields = {f.name for f in dataclasses.fields(OpenBody)}
+    base = dict(i=0, session_id="s", machine_id="m", token_sha256="t", image="i", env="e", env_package="p",
+                setup_output_sha256="x", budgets=None, at=0)
+    base = {k: v for k, v in base.items() if k in fields}
+    OpenBody(**base, tools_version=STEP_TOOLS_VERSION, tools=("step",))
+    OpenBody(**base, tools_version="reliquary-tools/1", tools=("bash", "edit"))
+    for version, tools in ((STEP_TOOLS_VERSION, ("bash",)), ("reliquary-tools/1", ("step",)),
+                           (STEP_TOOLS_VERSION, ("bash", "step"))):
+        with pytest.raises(RecordError):
+            OpenBody(**base, tools_version=version, tools=tools)

@@ -31,7 +31,9 @@ STATUS_BOX_FAILED = "box_failed"
 FINAL_STATUSES = frozenset({STATUS_GRADED, STATUS_EXPIRED, STATUS_BUDGET_EXHAUSTED,
                             STATUS_ABORTED, STATUS_BOX_FAILED})
 TOKEN_VERSION = 1
-TOOLS = frozenset({"bash", "edit"})
+TOOLS = frozenset({"bash", "edit", "step"})
+STEP_TOOLS_VERSION = "reliquary-tools/2"
+"""The tools version of an episode offering `step` (an env server's actions): only it, and only those."""
 """The tools a record 0 may offer (`reliquary-tools/1`)."""
 _INT_BOUND = 2**63
 _ENVELOPE_KEYS = frozenset({"body", "machine_id", "key_id", "signature"})
@@ -190,6 +192,10 @@ class OpenBody:
 
     def __post_init__(self) -> None:
         _check_tools(self.tools)
+        if ("step" in self.tools) != (self.tools_version == STEP_TOOLS_VERSION):
+            raise RecordError(f"an episode offers step exactly when its tools version is {STEP_TOOLS_VERSION}")
+        if "step" in self.tools and tuple(self.tools) != ("step",):
+            raise RecordError("an env server's episode offers step alone")
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)

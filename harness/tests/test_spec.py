@@ -58,3 +58,16 @@ def test_variants_are_drawn_in_mixed_radix_from_the_seed_alone():
     assert draws == set(range(6))
     again = variant_index(spec, seed="s1", engagement="e", task_index=1)
     assert again == variant_index(spec, seed=b"s1", engagement="e", task_index=1)
+
+
+def test_the_openenv_harness_offers_step_alone():
+    from reliquary_harness.spec import OPENENV_STEP_V1, get_spec
+
+    spec = get_spec("openenv-step", "1")
+    assert spec is OPENENV_STEP_V1 and spec.family == "openenv"
+    (tool,) = spec.tool_specs(["step"])
+    assert tool["function"]["name"] == "step" and tool["function"]["parameters"]["additionalProperties"] is True
+    assert "step tool" in spec.system_prompt_for(["step"])
+    assert spec.observation["tools_versions"] == ["reliquary-tools/2"]
+    with pytest.raises(ValueError):
+        spec.tool_set(["bash"])
