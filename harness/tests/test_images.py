@@ -76,3 +76,20 @@ def test_the_vl_harness_loads_its_renderer_and_processor_from_the_checkpoint():
     turns = load_turn_renderer(QWEN35, ("step",), spec=OPENENV_STEP_VL_V1)
     assert turns.renderer._processor is not None and turns.image_pad_id is not None
     assert turns.initial_ids("hello")
+
+
+@pytest.mark.skipif(not QWEN35, reason="set RELIQUARY_QWEN35_PROCESSOR to a Qwen3.5 tokenizer+processor dir")
+def test_a_task_prompt_holding_a_screenshot_shows_it_as_an_image():
+    from reliquary_harness.images import prompt_images
+    from reliquary_harness.qwen import load_turn_renderer
+    from reliquary_harness.spec import OPENENV_STEP_VL_V1
+
+    turns = load_turn_renderer(QWEN35, ("step",), spec=OPENENV_STEP_VL_V1)
+    uri = "data:image/png;base64," + _png((255, 0, 0))
+    prompt = 'Click the button.\\n\\nInitial observation:\\n{"screen":"' + uri + '"}'
+    ids = turns.initial_ids(prompt)
+    assert turns.images == [uri] and turns.multi_modal_data is not None
+    assert ids.count(turns.image_pad_id) > 0 and "base64" not in turns.renderer._tokenizer.decode(ids)
+    assert prompt_images(prompt) == ('Click the button.\\n\\nInitial observation:\\n{"screen":"<image 1>"}', [uri])
+    text_only = turns.initial_ids("no image here")
+    assert turns.images == [] and turns.image_pad_id not in text_only

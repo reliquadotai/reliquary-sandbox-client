@@ -53,6 +53,24 @@ def split_images(text: str) -> tuple[str, list[str]]:
     return json.dumps(replaced, sort_keys=True, separators=(",", ":"), ensure_ascii=False), images
 
 
+_URI_IN_TEXT = re.compile(r"data:image/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+")
+
+
+def prompt_images(text: str) -> tuple[str, list[str]]:
+    """A task prompt with every data URI in it replaced by `<image k>` (in order), and those images: how an image
+    harness shows a task whose prompt holds images (an env's initial observation, frozen into its prompt)."""
+    images: list[str] = []
+
+    def take(match: re.Match) -> str:
+        if len(images) >= MAX_IMAGES:
+            return match.group(0)
+        images.append(match.group(0))
+        return f"<image {len(images)}>"
+
+    stripped = _URI_IN_TEXT.sub(take, text)
+    return stripped, images
+
+
 def content_parts(text: str) -> str | list[dict[str, Any]]:
     """A tool message's content: the text as is, or text and image parts when it carries images."""
     stripped, images = split_images(text)
@@ -78,4 +96,4 @@ def decode_image(uri: str):
     return Image.open(io.BytesIO(base64.b64decode(uri.split(",", 1)[1]))).convert("RGB")
 
 
-__all__ = ["MAX_IMAGES", "content_parts", "decode_image", "engine_prompt", "split_images"]
+__all__ = ["MAX_IMAGES", "content_parts", "decode_image", "engine_prompt", "prompt_images", "split_images"]

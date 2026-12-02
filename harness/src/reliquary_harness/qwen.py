@@ -147,9 +147,20 @@ class QwenTurnRenderer:
     def initial_ids(self, prompt: str) -> list[int]:
         # A harness without a system prompt (terminus) sends none: the template's default stands.
         system = [{"role": "system", "content": self._system_prompt}] if self._system_prompt else []
+        content: Any = self.spec.user_prompt(prompt)
+        if self._images:
+            # A new episode: its images start with the ones its task prompt holds (shown as images, not text).
+            from .images import prompt_images
+
+            stripped, images = prompt_images(content)
+            self.images, self.multi_modal_data = list(images), None
+            if images:
+                content = [{"type": "text", "text": stripped}, *({"type": "image", "image": uri} for uri in images)]
         rendered = self._r.render(
-            [*system, {"role": "user", "content": self.spec.user_prompt(prompt)}],
+            [*system, {"role": "user", "content": content}],
             tools=self._shown_tools, add_generation_prompt=True)
+        if self._images and self.images:
+            self.multi_modal_data = getattr(rendered, "multi_modal_data", None)
         return [int(t) for t in rendered.token_ids]
 
     def canonical_name(self, name: str) -> str:
