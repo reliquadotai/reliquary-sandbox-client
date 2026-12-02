@@ -11,6 +11,9 @@ otherwise be registered next to other libraries' copies).
 
 from __future__ import annotations
 
+# The gateway's reliquary-sandbox installs modules into this package from its own tree.
+__path__ = __import__("pkgutil").extend_path(__path__, __name__)
+
 import importlib
 from typing import TYPE_CHECKING, Any
 
