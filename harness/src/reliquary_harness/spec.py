@@ -128,12 +128,19 @@ class HarnessSpec:
         return {tool["function"]["name"]: surface.get(tool["function"]["name"], {}).get(
             "name", tool["function"]["name"]) for tool in self.tools}
 
-    def tool_specs(self, tools: Iterable[str], values: Mapping[str, Any] | None = None) -> tuple[dict[str, Any], ...]:
+    def tool_specs(self, tools: Iterable[str], values: Mapping[str, Any] | None = None, *,
+                   parameters: Mapping[str, Any] | None = None) -> tuple[dict[str, Any], ...]:
         """The tool specs the model is shown for `tools` (order and repeats do not matter;
         a set the spec does not offer is refused): the renderer parses with exactly these,
         since parameter coercion follows their schemas. A variant's `tools` axis renames a
-        tool and rewords its description; its parameters stay the canonical ones."""
+        tool and rewords its description; its parameters stay the canonical ones. A spec whose
+        `actions.parameters` is `task` (`openenv-step@2`) shows the task's action schema
+        (`parameters`, its local `$ref`s inlined) as its one tool's parameters; any other spec
+        ignores `parameters`."""
         names = self.tool_set(tools)
+        if self.actions.get("parameters") == "task":
+            (tool,) = self.tools
+            return (dict(tool, function=dict(tool["function"], parameters=task_parameters(parameters))),)
         if self.text_actions:
             return ()
         if self.translated:
@@ -506,6 +513,49 @@ def _openenv_step_v1() -> HarnessSpec:
 OPENENV_STEP_V1 = _openenv_step_v1()
 
 
+def _inline(node: Any, defs: Mapping[str, Any], depth: int = 0) -> Any:
+    if depth > 32:
+        raise ValueError("the action schema nests deeper than 32 levels (a recursive $ref?)")
+    if isinstance(node, Mapping):
+        ref = node.get("$ref")
+        if ref is not None:
+            name = ref[len("#/$defs/"):] if isinstance(ref, str) and ref.startswith("#/$defs/") else None
+            if name is None or name not in defs:
+                raise ValueError(f"the action schema's $ref {ref!r} is not one of its own $defs")
+            rest = {k: v for k, v in node.items() if k != "$ref"}
+            return {**_inline(defs[name], defs, depth + 1), **_inline(rest, defs, depth + 1)}
+        return {k: _inline(v, defs, depth + 1) for k, v in node.items() if k not in ("$defs", "definitions")}
+    if isinstance(node, list):
+        return [_inline(v, defs, depth + 1) for v in node]
+    return node
+
+
+def task_parameters(schema: Mapping[str, Any] | None) -> dict[str, Any]:
+    """A task's action schema (its env's pydantic JSON schema) as a tool's parameters: an object schema with its
+    `$defs` references inlined (the chat template shows one self-contained schema)."""
+    if not isinstance(schema, Mapping) or schema.get("type") != "object":
+        raise ValueError("openenv-step@2 needs the task's action schema, a JSON schema of type object")
+    defs = schema.get("$defs") or schema.get("definitions") or {}
+    return _inline(dict(schema), defs if isinstance(defs, Mapping) else {})
+
+
+STEP_TOOL_V2 = {"type": "function", "function": {
+    "name": "step",
+    "description": "Send one action to the environment and return its observation, reward and done flag. Its "
+                   "parameters are the fields of the action itself.",
+    "parameters": {"type": "object", "properties": {}, "additionalProperties": True}}}
+
+
+def _openenv_step_v2() -> HarnessSpec:
+    """`openenv-step@1` whose `step` tool shows the task's action schema as its parameters (`tool_specs(...,
+    parameters=)`), not an open object with the schema in the prompt's text."""
+    return dataclasses.replace(OPENENV_STEP_V1, version="2", tools=(STEP_TOOL_V2,),
+                               actions={"mode": "tool-calls", "parameters": "task"})
+
+
+OPENENV_STEP_V2 = _openenv_step_v2()
+
+
 def _openenv_step_vl_v1() -> HarnessSpec:
     """`openenv-step@1` for a vision model: the Qwen3.5 renderer, tool outputs holding images shown as images
     (`images.content_parts`: the JSON with `<image k>` placeholders, then the images)."""
@@ -515,10 +565,13 @@ def _openenv_step_vl_v1() -> HarnessSpec:
 
 
 OPENENV_STEP_VL_V1 = _openenv_step_vl_v1()
+OPENENV_STEP_VL_V2 = dataclasses.replace(OPENENV_STEP_V2, id="openenv-step-vl", renderer=OPENENV_STEP_VL_V1.renderer,
+                                         observation=OPENENV_STEP_VL_V1.observation)
 
 SPECS: dict[str, HarnessSpec] = {spec.key: spec for spec in (BASH_VF_B2E4E81, BASH_SURFACE_V1, MINI_SWE_V2,
                                                                OPENHANDS_XML_V1, CLAUDE_CODE_V1, CODEX_V1,
-                                                               TERMINUS_2_V1, OPENENV_STEP_V1, OPENENV_STEP_VL_V1)}
+                                                               TERMINUS_2_V1, OPENENV_STEP_V1, OPENENV_STEP_VL_V1,
+                                                               OPENENV_STEP_V2, OPENENV_STEP_VL_V2)}
 
 
 def get_spec(harness_id: str, version: str) -> HarnessSpec:
@@ -541,7 +594,7 @@ def digest_refusal(harness_id: str, version: str, digest: str) -> str | None:
     return None
 
 
-__all__ = ["BASH_SENTENCE", "BASH_SURFACE_V1", "MINI_SWE_V2", "OPENENV_STEP_V1", "OPENENV_STEP_VL_V1", "STEP_TOOL", "TERMINUS_2_V1", "BASH_TOOL", "BASH_VF_B2E4E81", "OBSERVATION_FORMATS",
+__all__ = ["BASH_SENTENCE", "BASH_SURFACE_V1", "MINI_SWE_V2", "OPENENV_STEP_V1", "OPENENV_STEP_V2", "OPENENV_STEP_VL_V1", "OPENENV_STEP_VL_V2", "STEP_TOOL", "STEP_TOOL_V2", "TERMINUS_2_V1", "BASH_TOOL", "BASH_VF_B2E4E81", "OBSERVATION_FORMATS",
            "decorate_observation", "CAPABILITY_NOTICE", "EDIT_SENTENCE", "EDIT_TOOL",
            "HarnessSpec", "SPECS", "VERIFIERS_COMMIT", "canonical_json", "digest_refusal", "get_spec",
-           "harness_digest", "implementation_sha256"]
+           "harness_digest", "implementation_sha256", "task_parameters"]

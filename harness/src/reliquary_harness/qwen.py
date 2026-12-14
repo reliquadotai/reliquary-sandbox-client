@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 import re
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from functools import wraps
 from typing import Any
 
@@ -79,7 +79,8 @@ class QwenTurnRenderer:
     `UnparsableSpan`)."""
 
     def __init__(self, renderer, tools=("bash", "edit"), *, spec: HarnessSpec = BASH_VF_B2E4E81,
-                 variant: int = 0, refuse: Callable[[BaseException], BaseException] | None = None) -> None:
+                 variant: int = 0, refuse: Callable[[BaseException], BaseException] | None = None,
+                 tool_parameters: Mapping[str, Any] | None = None) -> None:
         from renderers.base import ToolCallParseStatus
 
         self.spec = spec
@@ -107,7 +108,8 @@ class QwenTurnRenderer:
         self._close = renderer._token_id("</tool_response>")
         self.turn_markup_ids = frozenset(
             int(renderer._token_id(t)) for t in ("<|im_start|>", "<tool_response>", "</tool_response>"))
-        self._tools = [dict(tool) for tool in spec.tool_specs(tools, values)]
+        # `tool_parameters`: the task's action schema, for a spec that shows it (`openenv-step@2`).
+        self._tools = [dict(tool) for tool in spec.tool_specs(tools, values, parameters=tool_parameters)]
         self._system_prompt = spec.system_prompt_for(tools, values)
         self._im_start = int(renderer._token_id("<|im_start|>"))
         self._im_end = int(renderer._token_id("<|im_end|>"))
@@ -414,9 +416,10 @@ def build_renderer(checkpoint_dir: str, spec: HarnessSpec = BASH_VF_B2E4E81):
 
 def load_turn_renderer(checkpoint_dir: str, tools=("bash", "edit"), *, spec: HarnessSpec = BASH_VF_B2E4E81,
                        variant: int = 0,
-                       refuse: Callable[[BaseException], BaseException] | None = None) -> QwenTurnRenderer:
+                       refuse: Callable[[BaseException], BaseException] | None = None,
+                       tool_parameters: Mapping[str, Any] | None = None) -> QwenTurnRenderer:
     return QwenTurnRenderer(build_renderer(checkpoint_dir, spec), tools=tools, spec=spec, variant=variant,
-                            refuse=refuse)
+                            refuse=refuse, tool_parameters=tool_parameters)
 
 
 __all__ = ["HIDDEN_PREFIX", "QwenTurnRenderer", "RENDERERS_VERSION", "UnparsableSpan", "build_renderer", "calls_with_ids",
