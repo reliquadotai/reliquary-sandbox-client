@@ -94,6 +94,8 @@ class QwenTurnRenderer:
         self._text = spec.text_actions
         # A translated harness (OpenHands...): its own module reads, translates and answers the calls.
         self._translator = spec.translator() if spec.translated else None
+        # openenv-mcp: the env's MCP tools are shown, and each call runs as the gateway's one `step` action.
+        self._mcp = spec.actions.get("mode") == "mcp"
         self._offered = offered
         self._r = renderer
         # P6: HF tokenizers are not thread-safe; intake, grading and export share this.
@@ -209,6 +211,12 @@ class QwenTurnRenderer:
     @_locked
     def tool_calls(self, completion_ids, prompt_ids=None) -> list[tuple[str, str]]:
         """The calls of a turn; `prompt_ids` (the prompt the turn answers) is required when `reads_prompt`."""
+        if self._mcp:
+            from .spec import mcp_step_arguments
+
+            parsed = self._parse(completion_ids).tool_calls
+            return [("step", mcp_step_arguments(call.name, call.arguments))
+                    for call in parsed or [] if getattr(call, "name", None)]
         if self._translator is not None:
             surface = self._surface_calls(completion_ids)
             whole_turn = getattr(self._translator, "turn_actions", None)

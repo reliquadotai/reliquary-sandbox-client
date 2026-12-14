@@ -22,6 +22,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -138,6 +139,8 @@ class HarnessSpec:
         (`parameters`, its local `$ref`s inlined) as its one tool's parameters; any other spec
         ignores `parameters`."""
         names = self.tool_set(tools)
+        if self.actions.get("mode") == "mcp":
+            return mcp_tool_specs(parameters)
         if self.actions.get("parameters") == "task":
             (tool,) = self.tools
             return (dict(tool, function=dict(tool["function"], parameters=task_parameters(parameters))),)
@@ -556,6 +559,54 @@ def _openenv_step_v2() -> HarnessSpec:
 OPENENV_STEP_V2 = _openenv_step_v2()
 
 
+MCP_SENTENCE = ("You are an agent acting in an environment through its tools: each tool call acts on the environment "
+                "and returns its answer (its observation, its reward and whether the episode is done). Stop when the "
+                "episode is done.")
+_MCP_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]{0,63}$")
+
+
+def mcp_tool_specs(tools: Any) -> tuple[dict[str, Any], ...]:
+    """An MCP env server's tools (its `tools/list`: `name`, `description`, `inputSchema`) as the functions the model
+    is shown (`openenv-mcp@1`), their schemas' local `$ref`s inlined."""
+    if not isinstance(tools, (list, tuple)) or not tools:
+        raise ValueError("openenv-mcp@1 needs the env's MCP tools, a non-empty list")
+    shown, seen = [], set()
+    for tool in tools:
+        name = tool.get("name") if isinstance(tool, Mapping) else None
+        schema = tool.get("inputSchema") if isinstance(tool, Mapping) else None
+        if (not isinstance(name, str) or not _MCP_NAME.match(name) or name in seen or name == "step"
+                or not isinstance(schema, Mapping) or schema.get("type") != "object"):
+            raise ValueError(f"openenv-mcp@1 needs MCP tools with distinct names and object schemas, not {name!r}")
+        seen.add(name)
+        description = tool.get("description")
+        shown.append({"type": "function", "function": {
+            "name": name, "description": description if isinstance(description, str) else "",
+            "parameters": task_parameters(schema)}})
+    return tuple(shown)
+
+
+def mcp_step_arguments(name: str, arguments: Any) -> str:
+    """The `step` action a call to MCP tool `name` runs as (OpenEnv's `CallToolAction`)."""
+    if isinstance(arguments, str):
+        try:
+            arguments = json.loads(arguments) if arguments.strip() else {}
+        except ValueError:
+            arguments = {"_unparsed": arguments}
+    return json.dumps({"type": "call_tool", "tool_name": str(name),
+                       "arguments": arguments if isinstance(arguments, dict) else {"_value": arguments}})
+
+
+def _openenv_mcp_v1() -> HarnessSpec:
+    """An MCP env server's episode: the env's own tools shown as functions (`tool_specs(..., parameters=)`: its
+    `tools/list`), each call sent as one `step` action (`mcp_step_arguments`) through the gateway's step tool."""
+    return dataclasses.replace(OPENENV_STEP_V1, id="openenv-mcp", version="1",
+                               system_prompt={"fragments": {"step": MCP_SENTENCE}, "join": " "},
+                               actions={"mode": "mcp"})
+
+
+OPENENV_MCP_V1 = _openenv_mcp_v1()
+
+
 def _openenv_step_vl_v1() -> HarnessSpec:
     """`openenv-step@1` for a vision model: the Qwen3.5 renderer, tool outputs holding images shown as images
     (`images.content_parts`: the JSON with `<image k>` placeholders, then the images)."""
@@ -565,13 +616,16 @@ def _openenv_step_vl_v1() -> HarnessSpec:
 
 
 OPENENV_STEP_VL_V1 = _openenv_step_vl_v1()
+OPENENV_MCP_VL_V1 = dataclasses.replace(OPENENV_MCP_V1, id="openenv-mcp-vl", renderer=OPENENV_STEP_VL_V1.renderer,
+                                        observation=OPENENV_STEP_VL_V1.observation)
 OPENENV_STEP_VL_V2 = dataclasses.replace(OPENENV_STEP_V2, id="openenv-step-vl", renderer=OPENENV_STEP_VL_V1.renderer,
                                          observation=OPENENV_STEP_VL_V1.observation)
 
 SPECS: dict[str, HarnessSpec] = {spec.key: spec for spec in (BASH_VF_B2E4E81, BASH_SURFACE_V1, MINI_SWE_V2,
                                                                OPENHANDS_XML_V1, CLAUDE_CODE_V1, CODEX_V1,
                                                                TERMINUS_2_V1, OPENENV_STEP_V1, OPENENV_STEP_VL_V1,
-                                                               OPENENV_STEP_V2, OPENENV_STEP_VL_V2)}
+                                                               OPENENV_STEP_V2, OPENENV_STEP_VL_V2,
+                                                               OPENENV_MCP_V1, OPENENV_MCP_VL_V1)}
 
 
 def get_spec(harness_id: str, version: str) -> HarnessSpec:
@@ -594,7 +648,7 @@ def digest_refusal(harness_id: str, version: str, digest: str) -> str | None:
     return None
 
 
-__all__ = ["BASH_SENTENCE", "BASH_SURFACE_V1", "MINI_SWE_V2", "OPENENV_STEP_V1", "OPENENV_STEP_V2", "OPENENV_STEP_VL_V1", "OPENENV_STEP_VL_V2", "STEP_TOOL", "STEP_TOOL_V2", "TERMINUS_2_V1", "BASH_TOOL", "BASH_VF_B2E4E81", "OBSERVATION_FORMATS",
+__all__ = ["BASH_SENTENCE", "BASH_SURFACE_V1", "MINI_SWE_V2", "OPENENV_STEP_V1", "OPENENV_STEP_V2", "OPENENV_STEP_VL_V1", "OPENENV_STEP_VL_V2", "STEP_TOOL", "STEP_TOOL_V2", "MCP_SENTENCE", "OPENENV_MCP_V1", "OPENENV_MCP_VL_V1", "TERMINUS_2_V1", "BASH_TOOL", "BASH_VF_B2E4E81", "OBSERVATION_FORMATS",
            "decorate_observation", "CAPABILITY_NOTICE", "EDIT_SENTENCE", "EDIT_TOOL",
            "HarnessSpec", "SPECS", "VERIFIERS_COMMIT", "canonical_json", "digest_refusal", "get_spec",
-           "harness_digest", "implementation_sha256", "task_parameters"]
+           "harness_digest", "implementation_sha256", "mcp_step_arguments", "mcp_tool_specs", "task_parameters"]
