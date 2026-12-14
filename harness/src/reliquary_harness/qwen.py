@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 import re
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from functools import wraps
 from typing import Any
 
@@ -79,7 +79,8 @@ class QwenTurnRenderer:
     `UnparsableSpan`)."""
 
     def __init__(self, renderer, tools=("bash", "edit"), *, spec: HarnessSpec = BASH_VF_B2E4E81,
-                 variant: int = 0, refuse: Callable[[BaseException], BaseException] | None = None) -> None:
+                 variant: int = 0, refuse: Callable[[BaseException], BaseException] | None = None,
+                 tool_parameters: Mapping[str, Any] | None = None) -> None:
         from renderers.base import ToolCallParseStatus
 
         self.spec = spec
@@ -93,6 +94,8 @@ class QwenTurnRenderer:
         self._text = spec.text_actions
         # A translated harness (OpenHands...): its own module reads, translates and answers the calls.
         self._translator = spec.translator() if spec.translated else None
+        # openenv-mcp: the env's MCP tools are shown, and each call runs as the gateway's one `step` action.
+        self._mcp = spec.actions.get("mode") == "mcp"
         self._offered = offered
         self._r = renderer
         # P6: HF tokenizers are not thread-safe; intake, grading and export share this.
@@ -107,7 +110,8 @@ class QwenTurnRenderer:
         self._close = renderer._token_id("</tool_response>")
         self.turn_markup_ids = frozenset(
             int(renderer._token_id(t)) for t in ("<|im_start|>", "<tool_response>", "</tool_response>"))
-        self._tools = [dict(tool) for tool in spec.tool_specs(tools, values)]
+        # `tool_parameters`: the task's action schema, for a spec that shows it (`openenv-step@2`).
+        self._tools = [dict(tool) for tool in spec.tool_specs(tools, values, parameters=tool_parameters)]
         self._system_prompt = spec.system_prompt_for(tools, values)
         self._im_start = int(renderer._token_id("<|im_start|>"))
         self._im_end = int(renderer._token_id("<|im_end|>"))
@@ -207,6 +211,12 @@ class QwenTurnRenderer:
     @_locked
     def tool_calls(self, completion_ids, prompt_ids=None) -> list[tuple[str, str]]:
         """The calls of a turn; `prompt_ids` (the prompt the turn answers) is required when `reads_prompt`."""
+        if self._mcp:
+            from .spec import mcp_step_arguments
+
+            parsed = self._parse(completion_ids).tool_calls
+            return [("step", mcp_step_arguments(call.name, call.arguments))
+                    for call in parsed or [] if getattr(call, "name", None)]
         if self._translator is not None:
             surface = self._surface_calls(completion_ids)
             whole_turn = getattr(self._translator, "turn_actions", None)
@@ -414,9 +424,10 @@ def build_renderer(checkpoint_dir: str, spec: HarnessSpec = BASH_VF_B2E4E81):
 
 def load_turn_renderer(checkpoint_dir: str, tools=("bash", "edit"), *, spec: HarnessSpec = BASH_VF_B2E4E81,
                        variant: int = 0,
-                       refuse: Callable[[BaseException], BaseException] | None = None) -> QwenTurnRenderer:
+                       refuse: Callable[[BaseException], BaseException] | None = None,
+                       tool_parameters: Mapping[str, Any] | None = None) -> QwenTurnRenderer:
     return QwenTurnRenderer(build_renderer(checkpoint_dir, spec), tools=tools, spec=spec, variant=variant,
-                            refuse=refuse)
+                            refuse=refuse, tool_parameters=tool_parameters)
 
 
 __all__ = ["HIDDEN_PREFIX", "QwenTurnRenderer", "RENDERERS_VERSION", "UnparsableSpan", "build_renderer", "calls_with_ids",

@@ -71,3 +71,47 @@ def test_the_openenv_harness_offers_step_alone():
     assert spec.observation["tools_versions"] == ["reliquary-tools/2"]
     with pytest.raises(ValueError):
         spec.tool_set(["bash"])
+
+
+# 2026-12-13: openenv-step@1 shows `step` with no parameters and the action's schema only in the prompt's text. On a
+# designworld eval, 2898 of 3120 calls wrapped the action (`{"arguments": {...}}`, `{"action": {...}}`) and the env
+# refused them. @2 shows the task's own action schema as the tool's parameters.
+CALL_TOOL = {
+    "$defs": {"Meta": {"type": "object", "additionalProperties": True}},
+    "additionalProperties": False, "title": "CallToolAction", "type": "object", "required": ["tool_name"],
+    "properties": {"tool_name": {"type": "string", "description": "Name of the tool to call"},
+                   "arguments": {"type": "object", "additionalProperties": True},
+                   "metadata": {"$ref": "#/$defs/Meta"}}}
+
+
+def test_step_v2_shows_the_tasks_action_schema_as_its_parameters():
+    from reliquary_harness.spec import OPENENV_STEP_V2, get_spec
+
+    assert get_spec("openenv-step", "2") is OPENENV_STEP_V2
+    (tool,) = OPENENV_STEP_V2.tool_specs(("step",), parameters=CALL_TOOL)
+    parameters = tool["function"]["parameters"]
+    assert tool["function"]["name"] == "step"
+    assert parameters["properties"]["tool_name"] == CALL_TOOL["properties"]["tool_name"]
+    assert parameters["required"] == ["tool_name"] and parameters["additionalProperties"] is False
+    assert parameters["properties"]["metadata"] == {"type": "object", "additionalProperties": True}
+    assert "$defs" not in parameters and "$ref" not in json.dumps(parameters)
+
+
+def test_step_v2_needs_an_object_schema():
+    from reliquary_harness.spec import OPENENV_STEP_V2
+
+    with pytest.raises(ValueError, match="action schema"):
+        OPENENV_STEP_V2.tool_specs(("step",))
+    with pytest.raises(ValueError, match="action schema"):
+        OPENENV_STEP_V2.tool_specs(("step",), parameters={"type": "string"})
+    with pytest.raises(ValueError, match="action schema"):
+        OPENENV_STEP_V2.tool_specs(("step",), parameters={"type": "object", "properties": {"a": {"$ref": "#/x"}}})
+
+
+def test_step_v1_and_the_bash_harness_ignore_task_parameters():
+    from reliquary_harness.spec import OPENENV_STEP_V1, OPENENV_STEP_V2, OPENENV_STEP_VL_V2
+
+    assert OPENENV_STEP_V1.tool_specs(("step",), parameters=CALL_TOOL) == OPENENV_STEP_V1.tool_specs(("step",))
+    assert SPEC.tool_specs(("bash",), parameters=CALL_TOOL) == SPEC.tool_specs(("bash",))
+    assert OPENENV_STEP_V2.digest != OPENENV_STEP_V1.digest
+    assert OPENENV_STEP_VL_V2.observation["images"] and OPENENV_STEP_VL_V2.actions["parameters"] == "task"
