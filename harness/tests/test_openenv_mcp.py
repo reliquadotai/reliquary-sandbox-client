@@ -11,8 +11,13 @@ import json
 import os
 
 import pytest
-
-from reliquary_harness.spec import OPENENV_MCP_V1, OPENENV_MCP_VL_V1, OPENENV_STEP_V1, get_spec, mcp_tool_specs
+from reliquary_harness.spec import (
+    OPENENV_MCP_V1,
+    OPENENV_MCP_VL_V1,
+    OPENENV_STEP_V1,
+    get_spec,
+    mcp_tool_specs,
+)
 
 TOOLS = [
     {"name": "view_reference", "description": "Show the target design.",
