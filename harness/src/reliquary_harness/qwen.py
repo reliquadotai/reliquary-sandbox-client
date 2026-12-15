@@ -124,6 +124,7 @@ class QwenTurnRenderer:
         # A harness that shows images (`observation.images`): tool outputs holding images become content parts,
         # and the images rendered so far ride along with the prompt ids (`multi_modal_data`).
         self._images = bool(spec.observation.get("images"))
+        self._mcp_images = spec.observation.get("images") == "openenv-mcp-json"
         self.multi_modal_data = None
         self.images: list[str] = []
         """The episode's images so far (data URIs), in prompt order: what an engine is passed with the prompt."""
@@ -294,7 +295,7 @@ class QwenTurnRenderer:
             from .images import content_parts
         return [{"role": "user", "content": text} if as_user(text)
                 else {"role": "tool", "tool_call_id": f"call_{i}",
-                      "content": content_parts(text) if self._images else text}
+                      "content": content_parts(text, self._mcp_images) if self._images else text}
                 for i, text in enumerate(observations)]
 
     @_locked
@@ -309,7 +310,7 @@ class QwenTurnRenderer:
 
             self.multi_modal_data = rendered.multi_modal_data
             for text in observations:
-                self.images.extend(split_images(text)[1])
+                self.images.extend(split_images(text, self._mcp_images)[1])
         return [int(t) for t in rendered.token_ids]
 
     def _tail(self, ids) -> list[int]:

@@ -618,6 +618,10 @@ def _openenv_step_vl_v1() -> HarnessSpec:
 OPENENV_STEP_VL_V1 = _openenv_step_vl_v1()
 OPENENV_MCP_VL_V1 = dataclasses.replace(OPENENV_MCP_V1, id="openenv-mcp-vl", renderer=OPENENV_STEP_VL_V1.renderer,
                                         observation=OPENENV_STEP_VL_V1.observation)
+OPENENV_MCP_VL_V2 = dataclasses.replace(OPENENV_MCP_VL_V1, version="2",
+                                        observation={**OPENENV_MCP_VL_V1.observation, "images": "openenv-mcp-json"})
+"""`openenv-mcp-vl@1` that also shows an MCP tool's ImageContent as an image (`images.split_images(mcp=True)`):
+designworld's view_reference/view_canvas answers were ~15-60k tokens of base64 text under @1."""
 OPENENV_STEP_VL_V2 = dataclasses.replace(OPENENV_STEP_V2, id="openenv-step-vl", renderer=OPENENV_STEP_VL_V1.renderer,
                                          observation=OPENENV_STEP_VL_V1.observation)
 
@@ -625,7 +629,8 @@ SPECS: dict[str, HarnessSpec] = {spec.key: spec for spec in (BASH_VF_B2E4E81, BA
                                                                OPENHANDS_XML_V1, CLAUDE_CODE_V1, CODEX_V1,
                                                                TERMINUS_2_V1, OPENENV_STEP_V1, OPENENV_STEP_VL_V1,
                                                                OPENENV_STEP_V2, OPENENV_STEP_VL_V2,
-                                                               OPENENV_MCP_V1, OPENENV_MCP_VL_V1)}
+                                                               OPENENV_MCP_V1, OPENENV_MCP_VL_V1,
+                                                               OPENENV_MCP_VL_V2)}
 
 
 def get_spec(harness_id: str, version: str) -> HarnessSpec:
@@ -648,7 +653,7 @@ def digest_refusal(harness_id: str, version: str, digest: str) -> str | None:
     return None
 
 
-__all__ = ["BASH_SENTENCE", "BASH_SURFACE_V1", "MINI_SWE_V2", "OPENENV_STEP_V1", "OPENENV_STEP_V2", "OPENENV_STEP_VL_V1", "OPENENV_STEP_VL_V2", "STEP_TOOL", "STEP_TOOL_V2", "MCP_SENTENCE", "OPENENV_MCP_V1", "OPENENV_MCP_VL_V1", "TERMINUS_2_V1", "BASH_TOOL", "BASH_VF_B2E4E81", "OBSERVATION_FORMATS",
+__all__ = ["BASH_SENTENCE", "BASH_SURFACE_V1", "MINI_SWE_V2", "OPENENV_STEP_V1", "OPENENV_STEP_V2", "OPENENV_STEP_VL_V1", "OPENENV_STEP_VL_V2", "STEP_TOOL", "STEP_TOOL_V2", "MCP_SENTENCE", "OPENENV_MCP_V1", "OPENENV_MCP_VL_V1", "OPENENV_MCP_VL_V2", "TERMINUS_2_V1", "BASH_TOOL", "BASH_VF_B2E4E81", "OBSERVATION_FORMATS",
            "decorate_observation", "CAPABILITY_NOTICE", "EDIT_SENTENCE", "EDIT_TOOL",
            "HarnessSpec", "SPECS", "VERIFIERS_COMMIT", "canonical_json", "digest_refusal", "get_spec",
            "harness_digest", "implementation_sha256", "mcp_step_arguments", "mcp_tool_specs", "task_parameters"]
