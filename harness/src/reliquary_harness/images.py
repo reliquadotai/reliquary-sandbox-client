@@ -1,7 +1,9 @@
 """Images in an env server's observation, as a vision model is shown them.
 
 A `step` call's signed output is the server's answer as JSON text; an image in it is a data URI string
-(`data:image/png;base64,...`) or an object `{"type": "image", "data": <base64>, "mime": "image/png"}`. A harness
+(`data:image/png;base64,...`) or an object `{"type": "image", "data": <base64>, "mime": "image/png"}`, and with
+`mcp` (openenv-mcp-vl@2) also an MCP tool's ImageContent `{"type": "image", "data", "mimeType"[, "annotations",
+"_meta"]}`. A harness
 that shows images (`observation.images`) turns that text into content parts: the JSON with each image replaced by
 `<image k>` (k from 1, in the order a canonical walk meets them: object keys sorted, list items in order), then
 the images in that order. A function of the signed text alone: miner and validator render the same parts.
@@ -16,18 +18,25 @@ _DATA_URI = re.compile(r"\Adata:image/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+
 MAX_IMAGES = 32
 
 
-def _image_uri(value: Any) -> str | None:
+_MCP_IMAGE_KEYS = {"type", "data", "mimeType", "annotations", "_meta"}
+
+
+def _image_uri(value: Any, mcp: bool = False) -> str | None:
     if isinstance(value, str) and _DATA_URI.match(value):
         return value
-    if (isinstance(value, dict) and value.get("type") == "image" and isinstance(value.get("data"), str)
-            and set(value) <= {"type", "data", "mime"}):
+    if not isinstance(value, dict) or value.get("type") != "image" or not isinstance(value.get("data"), str):
+        return None
+    if set(value) <= {"type", "data", "mime"}:
         mime = value.get("mime", "image/png")
-        uri = f"data:{mime};base64,{value['data']}"
-        return uri if _DATA_URI.match(uri) else None
-    return None
+    elif mcp and set(value) <= _MCP_IMAGE_KEYS and isinstance(value.get("mimeType"), str):
+        mime = value["mimeType"]
+    else:
+        return None
+    uri = f"data:{mime};base64,{value['data']}"
+    return uri if _DATA_URI.match(uri) else None
 
 
-def split_images(text: str) -> tuple[str, list[str]]:
+def split_images(text: str, mcp: bool = False) -> tuple[str, list[str]]:
     """The observation with its images replaced by `<image k>`, and the images as data URIs. Text that is not
     JSON, or holds no image, comes back as it is."""
     try:
@@ -37,7 +46,7 @@ def split_images(text: str) -> tuple[str, list[str]]:
     images: list[str] = []
 
     def walk(node: Any) -> Any:
-        uri = _image_uri(node)
+        uri = _image_uri(node, mcp)
         if uri is not None and len(images) < MAX_IMAGES:
             images.append(uri)
             return f"<image {len(images)}>"
@@ -71,9 +80,9 @@ def prompt_images(text: str) -> tuple[str, list[str]]:
     return stripped, images
 
 
-def content_parts(text: str) -> str | list[dict[str, Any]]:
+def content_parts(text: str, mcp: bool = False) -> str | list[dict[str, Any]]:
     """A tool message's content: the text as is, or text and image parts when it carries images."""
-    stripped, images = split_images(text)
+    stripped, images = split_images(text, mcp)
     if not images:
         return text
     return [{"type": "text", "text": stripped}, *({"type": "image", "image": uri} for uri in images)]

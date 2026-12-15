@@ -75,3 +75,29 @@ def test_a_call_to_an_env_tool_runs_as_its_step_action():
                                   add_special_tokens=False)
     # A tool the env does not have still goes to the env, which answers it with its own error.
     assert [json.loads(a)["tool_name"] for _, a in r.tool_calls(unknown, prompt)] == ["rm_rf"]
+
+
+def test_mcp_vl_v2_shows_the_images_an_mcp_tool_returns():
+    # designworld's view_reference/view_canvas answer MCP ImageContent ({"type","data","mimeType","annotations"}):
+    # under openenv-mcp-vl@1 it is text (~15-60k tokens of base64 per call), under @2 an image.
+    from reliquary_harness.images import split_images
+    from reliquary_harness.spec import OPENENV_MCP_VL_V2
+
+    assert get_spec("openenv-mcp-vl", "2") is OPENENV_MCP_VL_V2
+    assert OPENENV_MCP_VL_V2.digest != OPENENV_MCP_VL_V1.digest
+    image = {"type": "image", "data": "iVBORw0KGgo=", "mimeType": "image/png", "annotations": None}
+    text = json.dumps({"observation": {"result": {"content": [{"type": "text", "text": "canvas"}, image]}},
+                      "reward": 0, "done": False})
+    stripped, images = split_images(text, mcp=True)
+    assert images == ["data:image/png;base64,iVBORw0KGgo="] and "<image 1>" in stripped and "iVBOR" not in stripped
+    assert split_images(text) == (text, [])  # @1 reads it as text, as before
+
+
+def test_an_mcp_image_of_another_shape_stays_text():
+    from reliquary_harness.images import split_images
+
+    for odd in ({"type": "image", "data": "QQ==", "mimeType": "text/plain"},
+                {"type": "image", "data": "QQ==", "mimeType": "image/png", "extra": 1},
+                {"type": "image", "data": 3, "mimeType": "image/png"}):
+        text = json.dumps({"content": [odd]})
+        assert split_images(text, mcp=True) == (text, [])
