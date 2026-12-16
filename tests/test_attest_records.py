@@ -319,11 +319,13 @@ def test_a_functions_session_carries_its_env_spec_in_record_zero():
     {"tools": ("bash", "functions")},
 ])
 def test_functions_tools_version_and_env_spec_go_together(overrides):
-    from episode_fixtures import env_spec
-
     with pytest.raises(RecordError):
         _functions_open(**overrides)
-    # And a legacy record 0 carrying an env spec.
+
+
+def test_a_legacy_record_zero_carrying_an_env_spec_is_refused():
+    from episode_fixtures import env_spec
+
     with pytest.raises(RecordError):
         open_body(env_spec=env_spec())
 

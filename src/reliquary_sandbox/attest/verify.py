@@ -272,11 +272,17 @@ def _verify(transcript, directory, token_verifier, expected, grading_grace_s):
                 flag(Reason.MACHINE_MISMATCH)
             if body.env != claims.env or body.budgets != claims.budgets:
                 flag(Reason.OPEN_MISMATCH)
+            # A token without tools_version opens a legacy version, a /3 token a /3 one.
+            if (claims.tools_version == FUNCTIONS_TOOLS_VERSION) != (
+                    body.tools_version == FUNCTIONS_TOOLS_VERSION):
+                flag(Reason.OPEN_MISMATCH)
         elif body.kind == KIND_CALL:
             if not _call_follows(calls[-1] if calls else None, body):
                 flag(Reason.CALL_ORDER)
             if body.tool not in offered:
                 flag(Reason.TOOL_NOT_OFFERED)
+            if body.images is not None and opened.tools_version != FUNCTIONS_TOOLS_VERSION:
+                flag(Reason.MALFORMED)  # only a reliquary-tools/3 session records images
             calls.append(body)
         elif body.kind == KIND_FINAL:
             final = body

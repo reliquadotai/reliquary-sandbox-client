@@ -350,8 +350,8 @@ def test_a_functions_session_offers_the_env_specs_function_names(keys):
     from episode_fixtures import env_spec
 
     def functions_transcript(spec):
-        return transcript(*keys, claims(), tools=("functions",), tools_version="reliquary-tools/3",
-                          env_spec=spec)
+        return transcript(*keys, claims(tools_version="reliquary-tools/3"), tools=("functions",),
+                          tools_version="reliquary-tools/3", env_spec=spec)
 
     # The fixture's calls are `bash`, one of this spec's functions.
     result = verify(keys, functions_transcript(env_spec()))
@@ -361,3 +361,34 @@ def test_a_functions_session_offers_the_env_specs_function_names(keys):
     result = verify(keys, functions_transcript(spec))
     assert result.reasons == (Reason.TOOL_NOT_OFFERED,)
     assert result.tools == ("view_reference",)
+
+
+def test_call_images_in_a_legacy_session_are_malformed(keys):
+    from episode_fixtures import PNG
+
+    data = transcript(*keys, claims(), outputs=("a", "b"))
+    data["records"][1] = resign(keys[1], dict(data["records"][1]["body"], images=[PNG]))
+    rechain(data, keys[1], 2)
+    assert verify(keys, data).reasons == (Reason.MALFORMED,)
+
+
+def test_call_images_in_a_functions_session_verify(keys):
+    from episode_fixtures import PNG, env_spec
+
+    data = transcript(*keys, claims(tools_version="reliquary-tools/3"), outputs=("a", "b"),
+                      tools=("functions",),
+                      tools_version="reliquary-tools/3", env_spec=env_spec())
+    data["records"][1] = resign(keys[1], dict(data["records"][1]["body"], images=[PNG]))
+    rechain(data, keys[1], 2)
+    assert verify(keys, data).ok
+
+
+def test_record_zero_must_open_the_tools_version_the_token_asked_for(keys):
+    from episode_fixtures import env_spec
+
+    functions = dict(tools=("functions",), tools_version="reliquary-tools/3", env_spec=env_spec())
+    assert verify(keys, transcript(*keys, claims(tools_version="reliquary-tools/3"), **functions)).ok
+    # A /3 token with a legacy record 0, and a legacy token with a /3 record 0.
+    assert verify(keys, transcript(*keys, claims(tools_version="reliquary-tools/3"))).reasons == (
+        Reason.OPEN_MISMATCH,)
+    assert verify(keys, transcript(*keys, claims(), **functions)).reasons == (Reason.OPEN_MISMATCH,)
