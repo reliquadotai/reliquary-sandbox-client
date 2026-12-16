@@ -406,7 +406,8 @@ def heartbeat_valid(report: Any, directory: MachineDirectory, *, now: int, max_a
     return HeartbeatCheck(None if valid else HeartbeatReason.BAD_SIGNATURE)
 
 
-OPEN_REFUSAL_REASONS = ("open_failed", "no_free_slot", "no_free_resources", "task_refused")
+OPEN_REFUSAL_REASONS = ("open_failed", "no_free_slot", "no_free_resources", "task_refused",
+                        "tools_version_unsupported")
 """Why a gateway refused (or failed) a fresh token, for a reason that is not the miner's."""
 _OPEN_REFUSAL_FIELDS = frozenset({"kind", "machine_id", "key_id", "session_id", "token_sha256", "reason", "at"})
 
@@ -416,8 +417,8 @@ def open_refusal_valid(receipt: Any, directory: MachineDirectory, *, machine_id:
                        clock_skew_s: int = CLOCK_SKEW_S) -> bool:
     """Whether ``receipt`` is a gateway's signed refusal (or failure) of exactly this session's token on
     exactly this machine, for a reason that is not the miner's (a failed preparation, no free slot or
-    resources, claims this machine cannot serve). The gateway spends the token when it signs one, so the
-    token can never open a box afterwards. Pure, never raises: anything malformed is False."""
+    resources, claims this machine cannot serve, a tools version the task does not offer). The gateway
+    spends the token when it signs one, so the token can never open a box afterwards. Pure, never raises: anything malformed is False."""
     import time as _time
 
     from .signing import OPEN_REFUSAL_DOMAIN, signature_valid

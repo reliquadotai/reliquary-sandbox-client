@@ -392,3 +392,18 @@ def test_record_zero_must_open_the_tools_version_the_token_asked_for(keys):
     assert verify(keys, transcript(*keys, claims(tools_version="reliquary-tools/3"))).reasons == (
         Reason.OPEN_MISMATCH,)
     assert verify(keys, transcript(*keys, claims(), **functions)).reasons == (Reason.OPEN_MISMATCH,)
+
+
+@pytest.mark.parametrize("reason", ["no_free_slot", "tools_version_unsupported"])
+def test_a_signed_open_refusal_is_valid(keys, reason):
+    from reliquary_sandbox.attest import OPEN_REFUSAL_DOMAIN, open_refusal_valid
+
+    machine = keys[1]
+    document = {"kind": "open_refusal", "machine_id": MACHINE, "key_id": machine.key_id,
+                "session_id": "s-1", "token_sha256": "t" * 64, "reason": reason, "at": 1_000_000}
+    receipt = {"document": document, "signature": machine.sign(OPEN_REFUSAL_DOMAIN, document)}
+    assert open_refusal_valid(receipt, directory_for(machine), machine_id=MACHINE, session_id="s-1",
+                              token_sha256="t" * 64, now=1_000_010)
+    receipt["document"] = dict(document, reason="bogus")
+    assert not open_refusal_valid(receipt, directory_for(machine), machine_id=MACHINE,
+                                  session_id="s-1", token_sha256="t" * 64, now=1_000_010)
