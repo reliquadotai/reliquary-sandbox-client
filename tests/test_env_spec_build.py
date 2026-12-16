@@ -200,3 +200,58 @@ def test_the_reason_names_why_a_task_has_no_env_spec():
     assert built is None and "one user turn" in reason
     built, reason = build_env_spec_explained(harbor())
     assert built is not None and reason is None
+
+
+# -- control tools: tools that would switch the episode's task are never offered -----------------------------------
+
+def _tool(name):
+    return {"name": name, "description": "", "inputSchema": {"type": "object", "properties": {}}}
+
+
+def test_a_designworld_shaped_version_offers_no_start_task():
+    from reliquary_sandbox.env_spec_build import DEFAULT_CONTROL_TOOLS
+
+    tools = [_tool("start_task"), _tool("get_task")] + MCP_TOOLS
+    spec, routes = build_env_spec(openenv(mcp_tools=tools))
+    names = [f["name"] for f in spec["functions"]]
+    assert names == ["get_task", "view_reference", "add_text"]
+    assert "start_task" not in routes and "start_task" in DEFAULT_CONTROL_TOOLS
+
+
+def test_every_default_control_tool_is_dropped():
+    from reliquary_sandbox.control_tools import DEFAULT_CONTROL_TOOLS
+
+    assert DEFAULT_CONTROL_TOOLS == ("start_task", "reset", "reset_task", "load_task", "set_task", "select_task",
+                                     "new_task", "next_task")
+    spec, routes = build_env_spec(openenv(mcp_tools=[_tool(n) for n in DEFAULT_CONTROL_TOOLS] + MCP_TOOLS))
+    assert sorted(routes) == ["add_text", "view_reference"]
+
+
+def test_a_version_declaring_its_control_tools_replaces_the_default():
+    tools = [_tool("switch_level"), _tool("start_task")] + MCP_TOOLS
+    spec, routes = build_env_spec(openenv(mcp_tools=tools), control_tools=["switch_level"])
+    assert sorted(routes) == ["add_text", "start_task", "view_reference"]
+    spec, routes = build_env_spec(openenv(mcp_tools=tools), control_tools=[])
+    assert "switch_level" in routes and "start_task" in routes
+
+
+def test_control_tools_are_dropped_before_the_tool_count():
+    tools = [_tool(f"t{i}") for i in range(256)] + [_tool("start_task")]
+    built, reason = build_env_spec_explained(openenv(mcp_tools=tools))
+    assert built is not None, reason
+
+
+def test_a_version_whose_tools_are_all_control_tools_has_no_env_spec():
+    built, reason = build_env_spec_explained(openenv(mcp_tools=[_tool("start_task")]))
+    assert built is None and reason
+
+
+def test_bad_control_tools_give_no_env_spec_never_raise():
+    for bad in ("start_task", [1], [""], ["x" * 129]):
+        built, reason = build_env_spec_explained(openenv(mcp_tools=MCP_TOOLS), control_tools=bad)
+        assert built is None and "control_tools" in reason
+
+
+def test_control_tools_do_not_touch_a_step_or_shell_task():
+    assert build_env_spec(openenv(action_schema=ACTION_SCHEMA), control_tools=["step"])[1] == {"step": "step"}
+    assert sorted(build_env_spec(harbor(), control_tools=["bash"])[1]) == ["bash", "edit"]

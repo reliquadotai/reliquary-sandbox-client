@@ -2,7 +2,8 @@
 
 A `reliquary-tools/3` session signs the spec in record 0; the routes stay with the gateway:
 
-* an OpenEnv task with `mcp_tools`: one function per MCP tool, routed `mcp`;
+* an OpenEnv task with `mcp_tools`: one function per MCP tool, routed `mcp`, but for its control tools
+  (`control_tools`: the version's, else `DEFAULT_CONTROL_TOOLS`), never offered;
 * an OpenEnv task without: one `step` function (the task's `action_schema` as its parameters, else an
   open object), routed `step`;
 * a Harbor or verifiers task: `bash`, and `edit` when its legacy tools have it, routed `exec`.
@@ -23,6 +24,7 @@ import logging
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from .control_tools import DEFAULT_CONTROL_TOOLS, check_control_tools, without_control_tools
 from .env_spec import (
     ENV_SPEC_FORMAT,
     MAX_ENV_SPEC_BYTES,
@@ -31,7 +33,7 @@ from .env_spec import (
     check_env_spec,
 )
 
-__all__ = ["build_env_spec", "build_env_spec_explained"]
+__all__ = ["DEFAULT_CONTROL_TOOLS", "build_env_spec", "build_env_spec_explained"]
 
 log = logging.getLogger(__name__)
 
@@ -98,7 +100,8 @@ def _prompt(declared: Mapping) -> str:
     return turn["content"]
 
 
-def _functions(declared: Mapping, tools: Iterable[str]) -> tuple[list[dict[str, Any]], dict[str, str]]:
+def _functions(declared: Mapping, tools: Iterable[str], control_tools: Iterable[str] | None
+               ) -> tuple[list[dict[str, Any]], dict[str, str]]:
     from reliquary_harness.spec import (
         BASH_TOOL,
         EDIT_TOOL,
@@ -111,6 +114,7 @@ def _functions(declared: Mapping, tools: Iterable[str]) -> tuple[list[dict[str, 
         bound = _Inlined(MAX_ENV_SPEC_BYTES)
         mcp_tools = declared.get("mcp_tools")
         if mcp_tools:
+            mcp_tools = without_control_tools(mcp_tools, control_tools)
             if isinstance(mcp_tools, (list, tuple)):
                 if len(mcp_tools) > MAX_FUNCTIONS:
                     raise _NoSpec(f"the env has more than {MAX_FUNCTIONS} MCP tools")
@@ -130,12 +134,16 @@ def _functions(declared: Mapping, tools: Iterable[str]) -> tuple[list[dict[str, 
     return functions, {f["name"]: "exec" for f in functions}
 
 
-def build_env_spec_explained(declared: Mapping, *, tools: Iterable[str] = ("bash", "edit")
-                             ) -> tuple[Built | None, str | None]:
+def build_env_spec_explained(declared: Mapping, *, tools: Iterable[str] = ("bash", "edit"),
+                             control_tools: Iterable[str] | None = None) -> tuple[Built | None, str | None]:
     """(`build_env_spec`'s result, None) or (None, why the task has no env spec). Never raises."""
     try:
+        try:
+            control_tools = check_control_tools(control_tools)
+        except ValueError as exc:
+            raise _NoSpec(f"its version's {exc}") from None
         text = _prompt(declared)
-        functions, routes = _functions(declared, tools)
+        functions, routes = _functions(declared, tools, control_tools)
         first = blocks_from_text(text)
         spec = {"format": ENV_SPEC_FORMAT, "instructions": "", "functions": functions,
                 "first_message": first, "modalities": sorted({block["type"] for block in first})}
@@ -151,11 +159,13 @@ def build_env_spec_explained(declared: Mapping, *, tools: Iterable[str] = ("bash
     return (spec, routes), None
 
 
-def build_env_spec(declared: Mapping, *, tools: Iterable[str] = ("bash", "edit")) -> Built | None:
+def build_env_spec(declared: Mapping, *, tools: Iterable[str] = ("bash", "edit"),
+                   control_tools: Iterable[str] | None = None) -> Built | None:
     """(env spec, {function: route}) for a frozen task line; None when the task has no single user turn
     with string content, or its schemas do not make a valid spec (a /3 open is then refused).
-    `tools`: the task's legacy tools (`SandboxTask.tools`), which decide whether a shell task has `edit`."""
-    built, reason = build_env_spec_explained(declared, tools=tools)
+    `tools`: the task's legacy tools (`SandboxTask.tools`), which decide whether a shell task has `edit`;
+    `control_tools`: its version's (None: `DEFAULT_CONTROL_TOOLS`), dropped from an MCP env's functions."""
+    built, reason = build_env_spec_explained(declared, tools=tools, control_tools=control_tools)
     if built is None:
         log.debug("no env spec: %s", reason)
     return built

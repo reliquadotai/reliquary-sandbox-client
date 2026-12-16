@@ -18,6 +18,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+from .control_tools import DEFAULT_CONTROL_TOOLS
 from .env_spec import ROUTES, check_env_spec, function_names
 
 # `step`: one action sent to an env server (an OpenEnv task); its episodes carry tools version reliquary-tools/2.
@@ -320,6 +321,9 @@ class SandboxTask:
     serves only the legacy tools versions. `tools` keeps its legacy meaning either way."""
     function_routes: Mapping[str, str] | None = None
     """How the gateway runs each of `env_spec`'s functions (a ROUTES value); set with `env_spec`."""
+    control_tools: tuple[str, ...] = DEFAULT_CONTROL_TOOLS
+    """Tools that switch or reset the task (`control_tools`): never offered, and a call to one is refused before
+    it reaches the env, a `step` action calling one included."""
 
     def __post_init__(self) -> None:
         if (self.env_spec is None) != (self.function_routes is None):
