@@ -3,8 +3,9 @@ and when an episode stops.
 
 A `HarnessSpec` is everything miner, validator and gateway must agree on to produce the
 same tokens. It is serialized as canonical JSON; its `digest` covers that JSON and the
-source of the modules that interpret it (render, parse, loop), so a change to either is a
-new digest, never a silent drift. A contract pins `{id, version, digest}`; a process
+source of the modules its tokens depend on (`module_files`: render, parse, loop, its own
+translator), so a change to either is a new digest, never a silent drift; a change to another
+harness's module is not. The native harness has one digest per model family (`digest_for`). A contract pins `{id, version, digest}`; a process
 whose installed spec has another digest refuses the job (it never judges an episode with
 code the miner did not run).
 
@@ -28,9 +29,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-IMPLEMENTATION_FILES = ("spec.py", "qwen.py", "loop.py", "engine.py", "variant.py", "mini.py", "openhands.py",
-                        "claude_code.py", "codex.py", "codex_patch.py", "terminus.py", "images.py")
-"""The package modules whose source the digest covers: they decide every token."""
+BASE_FILES = ("spec.py", "qwen.py", "loop.py", "engine.py", "variant.py")
+"""The package modules every spec's digest covers: they decide every token."""
 
 
 def canonical_json(value: Any) -> bytes:
@@ -92,8 +92,17 @@ class HarnessSpec:
 
     @property
     def digest(self) -> str:
-        """sha256 over the canonical spec and the interpreting modules' source."""
+        """sha256 over the canonical spec and the interpreting modules' source (a native spec has
+        none: its digest names a family, `digest_for`)."""
         return harness_digest(self)
+
+    def digest_for(self, family: str) -> str:
+        """A native spec's digest for the model family it renders with."""
+        return harness_digest(self, family)
+
+    @property
+    def native(self) -> bool:
+        return self.actions.get("mode") == "native"
 
     # -- what the model is shown -------------------------------------------------------
 
@@ -205,18 +214,45 @@ def _package_dir() -> Path:
     return Path(__file__).resolve().parent
 
 
-def implementation_sha256() -> str:
+def module_files(spec: HarnessSpec) -> tuple[str, ...]:
+    """The package modules `spec`'s tokens depend on."""
+    if spec.native:
+        return (*BASE_FILES, "native.py", "families.py", "images.py")
+    files = list(BASE_FILES)
+    if spec.observation.get("images"):
+        files.append("images.py")
+    if spec.translated:
+        name = spec.actions.get("harness")
+        translator_module(name)  # refuses an unknown one
+        files.append(f"{name}.py")
+        if name == "codex":
+            files.append("codex_patch.py")
+    return tuple(files)
+
+
+def modules_sha256(names: Iterable[str]) -> str:
     digest = hashlib.sha256()
-    for name in IMPLEMENTATION_FILES:
+    for name in names:
         data = (_package_dir() / name).read_bytes()
         digest.update(name.encode() + b"\0" + hashlib.sha256(data).digest())
     return digest.hexdigest()
 
 
-def harness_digest(spec: HarnessSpec) -> str:
-    return hashlib.sha256(json.dumps({"spec": spec.spec_sha256(),
-                                      "implementation": implementation_sha256()},
-                                     sort_keys=True).encode()).hexdigest()
+def harness_digest(spec: HarnessSpec, family: str | None = None) -> str:
+    """sha256 of canonical {spec, implementation (its `module_files`), family}. A native spec needs a
+    family; any other spec refuses one."""
+    if spec.native and family is None:
+        raise ValueError(f"harness {spec.key} has one digest per model family: use digest_for(family)")
+    if not spec.native and family is not None:
+        raise ValueError(f"harness {spec.key} renders with {spec.renderer}, not a model family's")
+    entry = None
+    if family is not None:
+        from .families import get_family
+
+        entry = dataclasses.asdict(get_family(family))
+    return hashlib.sha256(canonical_json({"spec": spec.spec_sha256(),
+                                          "implementation": modules_sha256(module_files(spec)),
+                                          "family": entry})).hexdigest()
 
 
 VERIFIERS_COMMIT = "b2e4e8157783b2c0dffc7821044c87f29f1c3ccf"
@@ -634,26 +670,51 @@ SPECS: dict[str, HarnessSpec] = {spec.key: spec for spec in (BASH_VF_B2E4E81, BA
 
 
 def get_spec(harness_id: str, version: str) -> HarnessSpec:
+    """Any spec this install serves (`catalog.SPECS`: the legacy ones and each harness module's)."""
+    from .catalog import SPECS as served
+
     try:
-        return SPECS[f"{harness_id}@{version}"]
+        return served[f"{harness_id}@{version}"]
     except KeyError:
-        raise ValueError(f"unknown harness {harness_id}@{version}; this install has {sorted(SPECS)}") from None
+        raise ValueError(f"unknown harness {harness_id}@{version}; this install has {sorted(served)}") from None
+
+
+def _installed_digests(spec: HarnessSpec) -> dict[str | None, str]:
+    """{family or None: digest} this install serves `spec` at."""
+    if not spec.native:
+        return {None: spec.digest}
+    from .families import FAMILIES
+
+    return {name: spec.digest_for(name) for name in FAMILIES}
 
 
 def digest_refusal(harness_id: str, version: str, digest: str) -> str | None:
     """Why this install cannot serve a contract pinning `{harness_id, version, digest}`, or
-    None. A refusal to serve, never a judgment of the other side."""
+    None. A native spec is served at its digest for any family. A refusal to serve, never a
+    judgment of the other side."""
     try:
         spec = get_spec(harness_id, version)
     except ValueError as exc:
         return str(exc)
-    if spec.digest != digest:
-        return (f"harness {spec.key} is installed with digest {spec.digest}, "
-                f"the contract pins {digest}")
+    installed = _installed_digests(spec)
+    if digest not in installed.values():
+        shown = ", ".join(d if f is None else f"{d} ({f})" for f, d in installed.items())
+        return f"harness {spec.key} is installed with digest {shown}, the contract pins {digest}"
     return None
+
+
+def pinned_family(harness_id: str, version: str, digest: str) -> str | None:
+    """The model family whose digest a contract pins, or None for a legacy spec (its renderer is the
+    spec's). Raises ValueError for a pin this install refuses (`digest_refusal`)."""
+    refusal = digest_refusal(harness_id, version, digest)
+    if refusal is not None:
+        raise ValueError(refusal)
+    spec = get_spec(harness_id, version)
+    return next(f for f, d in _installed_digests(spec).items() if d == digest)
 
 
 __all__ = ["BASH_SENTENCE", "BASH_SURFACE_V1", "MINI_SWE_V2", "OPENENV_STEP_V1", "OPENENV_STEP_V2", "OPENENV_STEP_VL_V1", "OPENENV_STEP_VL_V2", "STEP_TOOL", "STEP_TOOL_V2", "MCP_SENTENCE", "OPENENV_MCP_V1", "OPENENV_MCP_VL_V1", "OPENENV_MCP_VL_V2", "TERMINUS_2_V1", "BASH_TOOL", "BASH_VF_B2E4E81", "OBSERVATION_FORMATS",
            "decorate_observation", "CAPABILITY_NOTICE", "EDIT_SENTENCE", "EDIT_TOOL",
            "HarnessSpec", "SPECS", "VERIFIERS_COMMIT", "canonical_json", "digest_refusal", "get_spec",
-           "harness_digest", "implementation_sha256", "mcp_step_arguments", "mcp_tool_specs", "task_parameters"]
+           "harness_digest", "mcp_step_arguments", "mcp_tool_specs", "module_files", "modules_sha256",
+           "pinned_family", "task_parameters"]

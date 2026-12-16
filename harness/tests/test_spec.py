@@ -25,11 +25,16 @@ def test_the_canonical_spec_is_sorted_compact_utf8():
     assert len(SPEC.spec_sha256()) == len(SPEC.digest) == 64
 
 
-def test_the_digest_moves_with_the_spec_and_with_the_code(monkeypatch):
+def test_the_digest_moves_with_the_spec_and_with_the_code(tmp_path, monkeypatch):
+    import shutil
+
     other = dataclasses.replace(SPEC, version="2")
     assert other.digest != SPEC.digest
     before = SPEC.digest
-    monkeypatch.setattr(spec_module, "implementation_sha256", lambda: "0" * 64)
+    copy = tmp_path / "pkg"
+    shutil.copytree(spec_module._package_dir(), copy, ignore=shutil.ignore_patterns("__pycache__"))
+    (copy / "qwen.py").write_bytes((copy / "qwen.py").read_bytes() + b"\n")
+    monkeypatch.setattr(spec_module, "_package_dir", lambda: copy)
     assert SPEC.digest != before
 
 
