@@ -7,7 +7,8 @@ sent ones run as `(turn, k)` with `k` from `observation.sent_positions`, and the
 is `observation.render_observation` of the signed record (a refusal consumes
 no record). Answers are cached by `(turn, call id)` (models reuse ids such as `call_0`
 across turns), so a harness that asks twice (before and after a tool runs) gets the
-same text and the gateway sees one call. Answers are served one at a time.
+same text and the gateway sees one call. Answers are served one at a time. With `content=True`
+(reliquary-tools/3) an answer is the list of content blocks, `[{"type": "text", ...}]` for a refusal.
 
 An answer is never empty: verifiers' tool hook would read an empty rewrite as "allow"
 and run the call on the miner's host. A closed episode (a final on a call, or
@@ -22,7 +23,7 @@ from typing import Any, Protocol
 
 from .attest.canonical import canonical_json
 from .episode_client import EpisodeClosed
-from .observation import Refuse, plan_call, render_observation, sent_positions
+from .observation import Refuse, plan_call, render_content, render_observation, sent_positions
 
 
 class RoutingError(RuntimeError):
@@ -34,10 +35,12 @@ class CallingEpisode(Protocol):
 
 
 class ToolRouter:
-    def __init__(self, episode: CallingEpisode, offered: Collection[str] | None = None):
+    def __init__(self, episode: CallingEpisode, offered: Collection[str] | None = None, *,
+                 content: bool = False):
+        self._content = content
         self._episode = episode
         self._offered = None if offered is None else frozenset(offered)
-        self._answers: dict[tuple[int, str], str] = {}
+        self._answers: dict[tuple[int, str], Any] = {}
         self._turns: dict[int, tuple[str, ...]] = {}
         self._lock = asyncio.Lock()
         self._closed = False
@@ -46,12 +49,12 @@ class ToolRouter:
         """`(turn, j, reason)`: `j` is the call's index in its assistant message."""
         self.final: dict[str, Any] | None = None
 
-    async def answer(self, turn: int, calls: Sequence[tuple[str, str, str]], call_id: str) -> str:
+    async def answer(self, turn: int, calls: Sequence[tuple[str, str, str]], call_id: str) -> Any:
         async with self._lock:
             return await self._answer(turn, calls, call_id)
 
     async def _answer(self, turn: int, calls: Sequence[tuple[str, str, str]],
-                      call_id: str) -> str:
+                      call_id: str) -> Any:
         ids = tuple(call[0] for call in calls)
         if len(set(ids)) != len(ids):
             raise RoutingError("an assistant message repeats a tool call id")
@@ -71,6 +74,7 @@ class ToolRouter:
         if isinstance(plan, Refuse):
             self.refusals.append((turn, index, plan.reason))
             text = plan.observation
+            answer: Any = [{"type": "text", "text": text}] if self._content else text
         else:
             k = sent_positions(plans)[index]
             try:
@@ -86,8 +90,12 @@ class ToolRouter:
             self.records.append(result.record)
             if result.final is not None:
                 self.final = result.final
-            text = render_observation(body)
+            if self._content:
+                answer = render_content(body)
+                text = answer[0]["text"]
+            else:
+                answer = text = render_observation(body)
         if not text.strip():
             raise RoutingError("an observation rendered empty; refusing to answer")
-        self._answers[(turn, call_id)] = text
-        return text
+        self._answers[(turn, call_id)] = answer
+        return answer

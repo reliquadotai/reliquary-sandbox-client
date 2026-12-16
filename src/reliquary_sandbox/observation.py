@@ -27,6 +27,9 @@ reach the model as an empty tool response.
 Tools version `reliquary-tools/2` adds the tool `step` (one action sent to an env server, whose output is the
 server's answer as canonical JSON) and renders exactly as `reliquary-tools/1`.
 
+Tools version `reliquary-tools/3` renders content blocks, `reliquary-content/1`: `render_content` gives the text
+block (the rules below, with the notes for every tool) then one image block per image of the record.
+
 Format `reliquary-observation/1`, for tools versions `reliquary-tools/1` and `/2`, a function of
 the signed body's `tool`, `output`, `truncated` and `timed_out` only:
 * NO_OUTPUT in place of the output when the output is empty or whitespace only
@@ -45,15 +48,20 @@ from dataclasses import dataclass
 from typing import Any
 
 from .attest.canonical import CanonicalError, canonical_json
+from .attest.records import FUNCTIONS, FUNCTIONS_TOOLS_VERSION
 
 OBSERVATION_FORMAT = "reliquary-observation/1"
-TOOLS_VERSIONS = frozenset({"reliquary-tools/1", "reliquary-tools/2"})
+CONTENT_FORMAT = "reliquary-content/1"
+TOOLS_VERSIONS = frozenset({"reliquary-tools/1", "reliquary-tools/2", FUNCTIONS_TOOLS_VERSION})
 ENV_STEP_TOOL = "step"
 
 
 def tools_version(tools: Collection[str]) -> str:
     """The tools version record 0 carries for an episode offering `tools`: reliquary-tools/2 when it offers the
-    env server's `step` (an OpenEnv task: the agent's only tool), else reliquary-tools/1. Both render alike."""
+    env server's `step` (an OpenEnv task: the agent's only tool), else reliquary-tools/1. Those two render alike.
+    An episode offering `functions` is reliquary-tools/3, rendered by `render_content`."""
+    if FUNCTIONS in tools:
+        return FUNCTIONS_TOOLS_VERSION
     return "reliquary-tools/2" if ENV_STEP_TOOL in tools else "reliquary-tools/1"
 
 
@@ -165,3 +173,11 @@ def render_observation(body: Mapping[str, Any]) -> str:
             separator = "" if text.endswith("\n") else "\n"
             text = text + separator + "\n".join(notes)
     return text
+
+
+def render_content(body: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """`reliquary-content/1` for a reliquary-tools/3 call record's body: a text block (the output as
+    `render_observation` shows it, its notes for any tool), then an image block per recorded image."""
+    text = render_observation({**body, "tool": "bash"})
+    images = body.get("images") or ()
+    return [{"type": "text", "text": text}, *({"type": "image", "data": uri} for uri in images)]
