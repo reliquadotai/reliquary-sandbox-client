@@ -344,3 +344,20 @@ def test_a_call_to_a_tool_record_zero_does_not_offer_is_refused(keys):
 def test_calls_to_offered_tools_are_not_flagged(keys):
     result = verify(keys, transcript(*keys, claims(), outputs=("a", "b"), tools=("bash",)))
     assert result.ok, result.reasons
+
+
+def test_a_functions_session_offers_the_env_specs_function_names(keys):
+    from episode_fixtures import env_spec
+
+    def functions_transcript(spec):
+        return transcript(*keys, claims(), tools=("functions",), tools_version="reliquary-tools/3",
+                          env_spec=spec)
+
+    # The fixture's calls are `bash`, one of this spec's functions.
+    result = verify(keys, functions_transcript(env_spec()))
+    assert result.ok, result.reasons
+    assert result.tools == ("bash", "view_reference")
+    spec = env_spec(functions=[env_spec()["functions"][0]])
+    result = verify(keys, functions_transcript(spec))
+    assert result.reasons == (Reason.TOOL_NOT_OFFERED,)
+    assert result.tools == ("view_reference",)

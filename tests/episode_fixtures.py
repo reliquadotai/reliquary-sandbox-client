@@ -21,6 +21,26 @@ from reliquary_sandbox.attest.signing import Signer, generate_private_key_pem, l
 
 IMAGE = "registry.example/task@sha256:" + "a" * 64
 MACHINE = "machine-1"
+PNG = "data:image/png;base64,iVBORw0KGgo="
+
+
+def env_spec(**overrides) -> dict:
+    """A `reliquary-env/1` spec with two functions and a text + image first message."""
+    value = {
+        "format": "reliquary-env/1",
+        "instructions": "",
+        "functions": [
+            {"name": "view_reference", "description": "Show the reference.",
+             "parameters": {"type": "object", "properties": {}}},
+            {"name": "bash", "description": "Run a command.",
+             "parameters": {"type": "object", "properties": {"command": {"type": "string"}},
+                            "required": ["command"]}},
+        ],
+        "first_message": [{"type": "text", "text": "Match this:"}, {"type": "image", "data": PNG}],
+        "modalities": ["image", "text"],
+    }
+    value.update(overrides)
+    return value
 
 
 def make_signer(directory: Path, name: str, key_id: str) -> tuple[Signer, Path]:
@@ -49,14 +69,15 @@ def claims(session_id="s-1", now=None, **overrides) -> SessionClaims:
 
 def transcript(validator: Signer, machine: Signer, session_claims: SessionClaims,
                outputs=("hello\n",), status="graded", reward=1.0,
-               tools=("bash", "edit")) -> dict:
+               tools=("bash", "edit"), tools_version="reliquary-tools/1", env_spec=None) -> dict:
     token = issue_session_token(session_claims, validator)
     at = session_claims.issued_at + 10
     bodies = [OpenBody(i=0, session_id=session_claims.session_id, machine_id=session_claims.machine_id,
                        token_sha256=token_sha256(token), image=session_claims.image,
                        env=session_claims.env, env_package="fake-env==1.0",
-                       tools_version="reliquary-tools/1", tools=tools,
+                       tools_version=tools_version, tools=tools,
                        setup_output_sha256="0" * 64,
+                       **({} if env_spec is None else {"env_spec": env_spec}),
                        budgets=session_claims.budgets, at=at)]
     for k, output in enumerate(outputs):
         bodies.append(CallBody(i=len(bodies), session_id=session_claims.session_id, turn=0, k=k,

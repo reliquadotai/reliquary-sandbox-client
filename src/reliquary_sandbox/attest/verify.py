@@ -24,8 +24,10 @@ from typing import Any, Protocol
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
+from ..env_spec import function_names
 from .canonical import digest
 from .records import (
+    FUNCTIONS_TOOLS_VERSION,
     KIND_CALL,
     KIND_FINAL,
     KIND_OPEN,
@@ -75,7 +77,8 @@ class Reason(str, Enum):
     OPEN_MISMATCH = "open_mismatch"
     REWARD_OUT_OF_RANGE = "reward_out_of_range"
     TOOL_NOT_OFFERED = "tool_not_offered"
-    """A call record names a tool outside record 0's `tools` (a miner's router refuses
+    """A call record names a tool outside record 0's offered set (`tools`, or its env spec's
+    function names for a reliquary-tools/3 episode; a miner's router refuses
     such calls with `not_offered` and never sends them)."""
 
 
@@ -151,9 +154,16 @@ class VerificationResult:
 
     @property
     def tools(self) -> tuple[str, ...] | None:
-        """Record 0's offered tools (pass them as `plan_call(offered=...)`); None when
-        record 0 could not be read."""
-        return self.open.tools if self.open is not None else None
+        """Record 0's offered tools (pass them as `plan_call(offered=...)`): its env spec's
+        function names for a reliquary-tools/3 episode. None when record 0 could not be read."""
+        return _offered_tools(self.open) if self.open is not None else None
+
+
+def _offered_tools(opened: OpenBody) -> tuple[str, ...]:
+    """The tool names record 0 lets calls use."""
+    if opened.tools_version == FUNCTIONS_TOOLS_VERSION:
+        return function_names(opened.env_spec)
+    return opened.tools
 
 
 def _call_follows(previous: CallBody | None, current: CallBody) -> bool:
@@ -219,6 +229,7 @@ def _verify(transcript, directory, token_verifier, expected, grading_grace_s):
     if first_body.kind != KIND_OPEN:
         return VerificationResult((Reason.MALFORMED,), claims)
     opened: OpenBody = first_body
+    offered = _offered_tools(opened)
     key_id = first_record["key_id"]
     key = directory.public_key(first_record["machine_id"], key_id, opened.at)
     if key is None:
@@ -264,7 +275,7 @@ def _verify(transcript, directory, token_verifier, expected, grading_grace_s):
         elif body.kind == KIND_CALL:
             if not _call_follows(calls[-1] if calls else None, body):
                 flag(Reason.CALL_ORDER)
-            if body.tool not in opened.tools:
+            if body.tool not in offered:
                 flag(Reason.TOOL_NOT_OFFERED)
             calls.append(body)
         elif body.kind == KIND_FINAL:
