@@ -221,13 +221,29 @@ def module_files(spec: HarnessSpec) -> tuple[str, ...]:
     files = list(BASE_FILES)
     if spec.observation.get("images"):
         files.append("images.py")
-    if spec.translated:
-        name = spec.actions.get("harness")
-        translator_module(name)  # refuses an unknown one
+    for name in _translators_of(spec):
         files.append(f"{name}.py")
         if name == "codex":
             files.append("codex_patch.py")
     return tuple(files)
+
+
+def _translators_of(spec: HarnessSpec) -> list[str]:
+    """The translated harnesses a spec can load: its actions' (`actions.harness`), and any its
+    observation format names (`observation.shown`, an `observation` axis value)."""
+    names = []
+    if spec.translated:
+        translator_module(spec.actions.get("harness"))  # refuses an unknown one
+        names.append(spec.actions["harness"])
+    formats = [spec.observation.get("shown", "plain")]
+    formats += [value for axis in spec.variants.get("axes", []) if axis["name"] == "observation"
+                for value in axis["values"]]
+    for fmt in formats:
+        if fmt not in OBSERVATION_FORMATS:
+            raise ValueError(f"{spec.key} shows its records as {fmt!r}, not one of {list(OBSERVATION_FORMATS)}")
+        if fmt in TRANSLATORS:
+            names.append(fmt)
+    return list(dict.fromkeys(names))
 
 
 def modules_sha256(names: Iterable[str]) -> str:

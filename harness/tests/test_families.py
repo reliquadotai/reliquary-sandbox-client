@@ -4,10 +4,26 @@ import shutil
 
 import pytest
 from reliquary_harness import spec as spec_module
-from reliquary_harness.families import FAMILIES, MODEL_PREFIXES, Family, family_for_model, get_family
+from reliquary_harness.families import (
+    FAMILIES,
+    MODEL_PREFIXES,
+    Family,
+    family_for_model,
+    get_family,
+)
 from reliquary_harness.native import NATIVE_V1
-from reliquary_harness.spec import (BASH_VF_B2E4E81, CODEX_V1, MINI_SWE_V2, OPENENV_MCP_VL_V2, OPENENV_STEP_V1,
-                                    SPECS, digest_refusal, get_spec, module_files, pinned_family)
+from reliquary_harness.spec import (
+    BASH_VF_B2E4E81,
+    CODEX_V1,
+    MINI_SWE_V2,
+    OPENENV_MCP_VL_V2,
+    OPENENV_STEP_V1,
+    SPECS,
+    digest_refusal,
+    get_spec,
+    module_files,
+    pinned_family,
+)
 
 
 def test_the_launch_families_are_qwen38_text_and_qwen35_vision():
@@ -95,3 +111,90 @@ def test_the_native_spec_is_the_plans():
     assert NATIVE_V1.tool_sets == (("functions",),) and NATIVE_V1.actions == {"mode": "native"}
     assert NATIVE_V1.observation["format"] == "reliquary-content/1"
     assert NATIVE_V1.observation["tools_versions"] == ["reliquary-tools/3"]
+
+
+def test_module_files_cover_a_translator_any_observation_format_names():
+    import dataclasses
+
+    base = module_files(BASH_VF_B2E4E81)
+    shown = dataclasses.replace(BASH_VF_B2E4E81, observation={**BASH_VF_B2E4E81.observation, "shown": "terminus"})
+    assert module_files(shown) == (*base, "terminus.py")
+    axis = {"name": "observation", "values": ["plain", "codex", "exit-code"]}
+    varied = dataclasses.replace(BASH_VF_B2E4E81, variants={"axes": [axis]})
+    assert module_files(varied) == (*base, "codex.py", "codex_patch.py")
+    with pytest.raises(ValueError):
+        module_files(dataclasses.replace(BASH_VF_B2E4E81, observation={"shown": "nosuch"}))
+
+
+# Imports a covered module makes that do not change what a spec renders: (importer, module) -> whether the
+# import is idle for that spec, each with the reason.
+def _always(spec):
+    return True
+
+
+IDLE_IMPORTS = {
+    ("spec.py", "mini"): _always,        # builds MINI_SWE_V2's data, hashed by spec_sha256
+    ("spec.py", "openhands"): _always,   # builds OPENHANDS_XML_V1's data, hashed by spec_sha256
+    ("spec.py", "terminus"): _always,    # builds TERMINUS_2_V1's data, hashed by spec_sha256
+    ("spec.py", "catalog"): _always,     # get_spec: which spec a key names, not how it renders
+    ("spec.py", "families"): _always,    # harness_digest: the family entry is hashed as data
+    # QwenTurnRenderer reads images only for a spec that shows them (`observation.images`).
+    ("qwen.py", "images"): lambda spec: not spec.observation.get("images"),
+}
+
+
+def _sibling_imports(name: str) -> set[str]:
+    """The package modules `name` imports (at any depth, `if TYPE_CHECKING:` blocks aside)."""
+    import ast
+
+    tree = ast.parse((spec_module._package_dir() / name).read_text(encoding="utf-8"))
+    found: set[str] = set()
+
+    def visit(node):
+        if isinstance(node, ast.If) and getattr(node.test, "id", getattr(node.test, "attr", None)) == "TYPE_CHECKING":
+            return
+        if isinstance(node, ast.ImportFrom):
+            if node.level == 1 and node.module:
+                found.add(node.module.split(".")[0])
+            elif node.level == 1:
+                found.update(alias.name for alias in node.names)
+            elif node.level == 0 and (node.module or "").startswith("reliquary_harness."):
+                found.add(node.module.split(".")[1])
+            elif node.level == 0 and node.module == "reliquary_harness":
+                found.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.Import):
+            found.update(alias.name.split(".")[1] for alias in node.names
+                         if alias.name.startswith("reliquary_harness."))
+        elif isinstance(node, ast.Call) and getattr(node.func, "attr", getattr(node.func, "id", None)) in (
+                "import_module", "__import__"):
+            found.add("<dynamic>")
+        for child in ast.iter_child_nodes(node):
+            visit(child)
+
+    visit(tree)
+    package = {path.stem for path in spec_module._package_dir().glob("*.py")}
+    return {module for module in found if module in package or module == "<dynamic>"}
+
+
+def test_a_spec_covers_every_module_its_covered_modules_import():
+    # A lazy `from .x import` added to a covered module must bring x.py into the digest of every spec that
+    # renders through it (or be listed above with the reason it does not change the tokens).
+    from reliquary_harness import catalog
+
+    for key, spec in catalog.SPECS.items():
+        files = set(module_files(spec))
+        for name in files:
+            for module in _sibling_imports(name):
+                if module == "<dynamic>":
+                    # Only translator_module loads by name, and module_files covers what it can load.
+                    assert name == "spec.py", f"{name} imports a module by name"
+                    continue
+                if IDLE_IMPORTS.get((name, module), lambda spec: False)(spec):
+                    continue
+                assert f"{module}.py" in files, f"{key}: {name} imports {module}, which its digest does not cover"
+
+
+def test_the_import_scan_sees_lazy_imports():
+    assert {"images", "spec", "variant"} <= _sibling_imports("qwen.py")
+    assert "codex_patch" in _sibling_imports("codex.py")
+    assert "<dynamic>" in _sibling_imports("spec.py")
