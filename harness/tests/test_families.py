@@ -152,6 +152,8 @@ def _sibling_imports(name: str) -> set[str]:
 
     def visit(node):
         if isinstance(node, ast.If) and getattr(node.test, "id", getattr(node.test, "attr", None)) == "TYPE_CHECKING":
+            for child in node.orelse:  # the else branch runs
+                visit(child)
             return
         if isinstance(node, ast.ImportFrom):
             if node.level == 1 and node.module:
@@ -192,6 +194,14 @@ def test_a_spec_covers_every_module_its_covered_modules_import():
                 if IDLE_IMPORTS.get((name, module), lambda spec: False)(spec):
                     continue
                 assert f"{module}.py" in files, f"{key}: {name} imports {module}, which its digest does not cover"
+
+
+def test_the_import_scan_skips_only_type_checking_bodies(tmp_path, monkeypatch):
+    (tmp_path / "probe.py").write_text("if TYPE_CHECKING:\n    from .codex import X\nelse:\n    from .mini import Y\n")
+    for name in ("codex.py", "mini.py"):
+        (tmp_path / name).write_text("")
+    monkeypatch.setattr(spec_module, "_package_dir", lambda: tmp_path)
+    assert _sibling_imports("probe.py") == {"mini"}
 
 
 def test_the_import_scan_sees_lazy_imports():

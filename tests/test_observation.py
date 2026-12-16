@@ -4,9 +4,17 @@ import pytest
 
 from reliquary_sandbox.attest.records import FUNCTIONS, FUNCTIONS_TOOLS_VERSION
 from reliquary_sandbox.observation import (
-    CONTENT_FORMAT, NO_OUTPUT, TIMED_OUT_NOTE, TOOLS_VERSIONS, TRUNCATED_NOTE,
-    UnsupportedToolsVersion, render_content, render_observation, require_tools_version,
-    tools_version)
+    CONTENT_FORMAT,
+    NO_OUTPUT,
+    TIMED_OUT_NOTE,
+    TOOLS_VERSIONS,
+    TRUNCATED_NOTE,
+    UnsupportedToolsVersion,
+    render_content,
+    render_observation,
+    require_tools_version,
+    tools_version,
+)
 
 
 def body(tool="screenshot", output="ok", truncated=False, timed_out=False, **extra):

@@ -56,7 +56,8 @@ def pinned_tool_calls(parsed_calls, unknown_status) -> list[tuple[str, str]]:
     return [(name, arguments) for _, name, arguments in calls_with_ids(parsed_calls, unknown_status)]
 
 
-def _locked(method):
+def locked(method):
+    """Run the method under the renderer's lock (`_lock`)."""
     @wraps(method)
     def wrapper(self, *args, **kwargs):
         with self._lock:
@@ -155,7 +156,7 @@ class QwenTurnRenderer:
     def system_prompt(self) -> str:
         return self._system_prompt
 
-    @_locked
+    @locked
     def initial_ids(self, prompt: str) -> list[int]:
         # A harness without a system prompt (terminus) sends none: the template's default stands.
         system = [{"role": "system", "content": self._system_prompt}] if self._system_prompt else []
@@ -216,7 +217,7 @@ class QwenTurnRenderer:
             if text.startswith("user\n"):
                 yield text[len("user\n"):]
 
-    @_locked
+    @locked
     def tool_calls(self, completion_ids, prompt_ids=None) -> list[tuple[str, str]]:
         """The calls of a turn; `prompt_ids` (the prompt the turn answers) is required when `reads_prompt`."""
         if self._mcp:
@@ -276,7 +277,7 @@ class QwenTurnRenderer:
         except Exception as exc:  # RecursionError is an Exception
             raise self._refuse(exc) from None
 
-    @_locked
+    @locked
     def observations(self, segment_ids) -> list[str]:
         out, start = [], None
         for k, token in enumerate(segment_ids):
@@ -305,7 +306,7 @@ class QwenTurnRenderer:
                       "content": content_parts(text, self._mcp_images) if self._images else text}
                 for i, text in enumerate(observations)]
 
-    @_locked
+    @locked
     def next_prompt(self, prompt_ids, completion_ids, observations) -> list[int] | None:
         extra = {"previous_multi_modal_data": self.multi_modal_data} if self._images else {}
         rendered = self._r.bridge_to_next_turn(list(prompt_ids), list(completion_ids),
@@ -341,14 +342,14 @@ class QwenTurnRenderer:
                 return [self._think, *ids]
         return ids
 
-    @_locked
+    @locked
     def reasoning_unclosed(self, prompt_ids, completion_ids) -> bool:
         ids = list(completion_ids)
         if self._think_end in ids:
             return False
         return self._think in ids or self._think in self._tail(prompt_ids)
 
-    @_locked
+    @locked
     def span_is_canonical(self, prompt_ids, completion_ids) -> bool:
         """Round trip: parse the span to a message, render that message as an
         assistant turn, and require the span's own tokens, so no text can pose
@@ -380,20 +381,20 @@ class QwenTurnRenderer:
         # markup was already refused by the literal check above.
         return self.whitespace_free(tail) == self.whitespace_free(expected)
 
-    @_locked
+    @locked
     def render_messages(self, messages) -> list[int]:
         """A whole conversation (system, user, assistant and tool messages), as
         the pinned template renders it with the harness tools."""
         rendered = self._r.render(list(messages), tools=self._shown_tools, add_generation_prompt=False)
         return [int(t) for t in rendered.token_ids]
 
-    @_locked
+    @locked
     def whitespace_free(self, ids) -> str:
         """The decoded text with every whitespace run erased: what
         ``span_is_canonical`` compares when the parser strips parameter values."""
         return re.sub(r"\s+", "", self._tokenizer.decode(list(ids), skip_special_tokens=False))
 
-    @_locked
+    @locked
     def assistant_message(self, completion_ids) -> dict:
         parsed = self._parse(completion_ids)
         message = {"role": "assistant", "content": parsed.content or ""}
@@ -450,4 +451,4 @@ def load_turn_renderer(checkpoint_dir: str, tools=("bash", "edit"), *, spec: Har
 
 
 __all__ = ["HIDDEN_PREFIX", "QwenTurnRenderer", "RENDERERS_VERSION", "UnparsableSpan", "build_renderer", "calls_with_ids",
-           "load_turn_renderer", "pinned_tool_calls"]
+           "load_turn_renderer", "locked", "pinned_tool_calls"]

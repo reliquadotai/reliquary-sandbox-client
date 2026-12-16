@@ -201,16 +201,38 @@ def test_a_text_family_shows_an_image_block_as_its_placeholder():
     r = _renderer("qwen38", env_spec)
     prompt = r.initial_ids()
     expected = r.renderer.render(
-        [{"role": "system", "content": r.system_prompt}, {"role": "user", "content": "Match this:" + IMAGE_NOT_READ}],
+        [{"role": "system", "content": r.system_prompt}, {"role": "user", "content": "Match this:\n" + IMAGE_NOT_READ}],
         tools=r.tools, add_generation_prompt=True).token_ids
     assert prompt == [int(t) for t in expected]
     assert r.images == [] and r.multi_modal_data is None and r.image_pad_id is None
     assert "base64" not in r._tokenizer.decode(prompt)
     observation = [{"type": "text", "text": "the canvas"}, {"type": "image", "data": image}]
     assert r.tool_messages([observation]) == [
-        {"role": "tool", "tool_call_id": "call_0", "content": "the canvas" + IMAGE_NOT_READ}]
+        {"role": "tool", "tool_call_id": "call_0", "content": "the canvas\n" + IMAGE_NOT_READ}]
     following = r.next_prompt(prompt, _ids(r, _call("view_reference") + "<|im_end|>"), [observation])
-    assert IMAGE_NOT_READ in r._tokenizer.decode(following[len(prompt):]) and r.images == []
+    bridged = r._tokenizer.decode(following[len(prompt):])
+    assert "the canvas\n" + IMAGE_NOT_READ in bridged and r.images == []
+    assert "Match this:\n" + IMAGE_NOT_READ in r._tokenizer.decode(prompt)
+
+
+def test_a_text_family_puts_a_newline_on_each_side_of_a_placeholder():
+    from reliquary_harness.native import content_of
+
+    text, image = (lambda t: {"type": "text", "text": t}), {"type": "image", "data": "data:image/png;base64,QQ=="}
+    qwen38 = FAMILIES["qwen38"]
+    assert content_of([text("a"), image, text("b")], qwen38) == f"a\n{IMAGE_NOT_READ}\nb"
+    assert content_of([image, image], qwen38) == f"{IMAGE_NOT_READ}\n{IMAGE_NOT_READ}"
+    assert content_of([image], qwen38) == IMAGE_NOT_READ
+    assert content_of([text("a"), text("b")], qwen38) == "ab"  # text blocks join as the template joins them
+    assert content_of([text("a"), text("b")], FAMILIES["qwen35"]) == "ab"
+
+
+def test_two_functions_of_one_name_are_refused():
+    from reliquary_harness.native import NativeTurnRenderer
+
+    spec = {**_env_spec(), "functions": [FUNCTIONS[0], FUNCTIONS[1], FUNCTIONS[0]]}
+    with pytest.raises(ValueError, match="view_reference"):
+        NativeTurnRenderer(object(), spec, family=FAMILIES["qwen38"])
 
 
 def test_episode_images_are_the_first_message_then_each_calls_images():

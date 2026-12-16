@@ -13,7 +13,7 @@ from typing import Any
 
 from .families import Family, get_family
 from .images import is_image_uri
-from .qwen import QwenTurnRenderer, _locked, build_renderer
+from .qwen import QwenTurnRenderer, build_renderer, locked
 from .spec import BASH_VF_B2E4E81, HarnessSpec
 from .variant import variant as variant_of
 
@@ -41,15 +41,20 @@ def _block(block: Any) -> tuple[str, str]:
 
 def content_of(blocks: Sequence[Mapping[str, Any]], family: Family) -> str | list[dict[str, Any]]:
     """A message's content for content blocks: text and image parts when the family reads images and
-    the blocks hold one; otherwise one text, image blocks as IMAGE_NOT_READ (the template joins parts
-    with nothing between them)."""
+    the blocks hold one; otherwise one text, each image block as IMAGE_NOT_READ on its own line (text
+    blocks join with nothing between them, as the template joins parts)."""
     if not isinstance(blocks, (list, tuple)):
         raise ValueError("content blocks are a list")
     read = [_block(block) for block in blocks]
     if family.vision and any(kind == "image" for kind, _ in read):
         return [{"type": "text", "text": value} if kind == "text" else {"type": "image", "image": value}
                 for kind, value in read]
-    return "".join(value if kind == "text" else IMAGE_NOT_READ for kind, value in read)
+    out = ""
+    for k, (kind, value) in enumerate(read):
+        if k and "image" in (kind, read[k - 1][0]):
+            out += "\n"
+        out += value if kind == "text" else IMAGE_NOT_READ
+    return out
 
 
 def _images_of(blocks: Sequence[Mapping[str, Any]]) -> list[str]:
@@ -71,7 +76,11 @@ class NativeTurnRenderer(QwenTurnRenderer):
         self.observation_format = "plain"
         self._text, self._translator, self._mcp = False, None, False
         functions = env_spec["functions"]
-        self._offered = tuple(sorted(function["name"] for function in functions))
+        names = [function["name"] for function in functions]
+        twice = sorted({name for name in names if names.count(name) > 1})
+        if twice:
+            raise ValueError(f"the env spec offers more than one function named {', '.join(twice)}")
+        self._offered = tuple(sorted(names))
         self._bind(renderer, refuse)
         self._tools = [{"type": "function", "function": dict(function)} for function in functions]
         instructions = env_spec["instructions"]
@@ -79,7 +88,7 @@ class NativeTurnRenderer(QwenTurnRenderer):
         self._images, self._mcp_images = family.vision, False
         self.image_pad_id = int(renderer._token_id("<|image_pad|>")) if family.vision else None
 
-    @_locked
+    @locked
     def initial_ids(self, prompt: str | None = None) -> list[int]:
         if prompt is not None:
             raise ValueError("native@1 shows the env spec's first message; it takes no task prompt")
