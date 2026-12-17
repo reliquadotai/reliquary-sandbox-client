@@ -16,10 +16,13 @@ import re
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from functools import wraps
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .spec import BASH_VF_B2E4E81, HarnessSpec, decorate_observation
 from .variant import variant as variant_of
+
+if TYPE_CHECKING:
+    from .families import Family
 
 
 class UnparsableSpan(ValueError):
@@ -53,7 +56,8 @@ def pinned_tool_calls(parsed_calls, unknown_status) -> list[tuple[str, str]]:
     return [(name, arguments) for _, name, arguments in calls_with_ids(parsed_calls, unknown_status)]
 
 
-def _locked(method):
+def locked(method):
+    """Run the method under the renderer's lock (`_lock`)."""
     @wraps(method)
     def wrapper(self, *args, **kwargs):
         with self._lock:
@@ -81,8 +85,6 @@ class QwenTurnRenderer:
     def __init__(self, renderer, tools=("bash", "edit"), *, spec: HarnessSpec = BASH_VF_B2E4E81,
                  variant: int = 0, refuse: Callable[[BaseException], BaseException] | None = None,
                  tool_parameters: Mapping[str, Any] | None = None) -> None:
-        from renderers.base import ToolCallParseStatus
-
         self.spec = spec
         self.variant = variant_of(spec, variant)
         values = self.variant.values
@@ -97,6 +99,20 @@ class QwenTurnRenderer:
         # openenv-mcp: the env's MCP tools are shown, and each call runs as the gateway's one `step` action.
         self._mcp = spec.actions.get("mode") == "mcp"
         self._offered = offered
+        self._bind(renderer, refuse)
+        # `tool_parameters`: the task's action schema, for a spec that shows it (`openenv-step@2`).
+        self._tools = [dict(tool) for tool in spec.tool_specs(tools, values, parameters=tool_parameters)]
+        self._system_prompt = spec.system_prompt_for(tools, values)
+        # A harness that shows images (`observation.images`): tool outputs holding images become content parts,
+        # and the images rendered so far ride along with the prompt ids (`multi_modal_data`).
+        self._images = bool(spec.observation.get("images"))
+        self._mcp_images = spec.observation.get("images") == "openenv-mcp-json"
+        self.image_pad_id = int(renderer._token_id("<|image_pad|>")) if self._images else None
+
+    def _bind(self, renderer, refuse: Callable[[BaseException], BaseException] | None) -> None:
+        """What comes from the renderer alone, whatever the spec: its tokenizer, stop and markup ids."""
+        from renderers.base import ToolCallParseStatus
+
         self._r = renderer
         # P6: HF tokenizers are not thread-safe; intake, grading and export share this.
         self._lock = threading.RLock()
@@ -110,9 +126,6 @@ class QwenTurnRenderer:
         self._close = renderer._token_id("</tool_response>")
         self.turn_markup_ids = frozenset(
             int(renderer._token_id(t)) for t in ("<|im_start|>", "<tool_response>", "</tool_response>"))
-        # `tool_parameters`: the task's action schema, for a spec that shows it (`openenv-step@2`).
-        self._tools = [dict(tool) for tool in spec.tool_specs(tools, values, parameters=tool_parameters)]
-        self._system_prompt = spec.system_prompt_for(tools, values)
         self._im_start = int(renderer._token_id("<|im_start|>"))
         self._im_end = int(renderer._token_id("<|im_end|>"))
         self._think = int(renderer._token_id("<think>"))
@@ -121,14 +134,9 @@ class QwenTurnRenderer:
         for added in (getattr(self._tokenizer, "added_tokens_decoder", {}) or {}).values():
             literals.add(str(getattr(added, "content", added)))
         self._literals = tuple(sorted(t for t in literals if t))
-        # A harness that shows images (`observation.images`): tool outputs holding images become content parts,
-        # and the images rendered so far ride along with the prompt ids (`multi_modal_data`).
-        self._images = bool(spec.observation.get("images"))
-        self._mcp_images = spec.observation.get("images") == "openenv-mcp-json"
         self.multi_modal_data = None
         self.images: list[str] = []
         """The episode's images so far (data URIs), in prompt order: what an engine is passed with the prompt."""
-        self.image_pad_id = int(renderer._token_id("<|image_pad|>")) if self._images else None
 
     @property
     def renderer(self):
@@ -148,7 +156,7 @@ class QwenTurnRenderer:
     def system_prompt(self) -> str:
         return self._system_prompt
 
-    @_locked
+    @locked
     def initial_ids(self, prompt: str) -> list[int]:
         # A harness without a system prompt (terminus) sends none: the template's default stands.
         system = [{"role": "system", "content": self._system_prompt}] if self._system_prompt else []
@@ -209,7 +217,7 @@ class QwenTurnRenderer:
             if text.startswith("user\n"):
                 yield text[len("user\n"):]
 
-    @_locked
+    @locked
     def tool_calls(self, completion_ids, prompt_ids=None) -> list[tuple[str, str]]:
         """The calls of a turn; `prompt_ids` (the prompt the turn answers) is required when `reads_prompt`."""
         if self._mcp:
@@ -269,7 +277,7 @@ class QwenTurnRenderer:
         except Exception as exc:  # RecursionError is an Exception
             raise self._refuse(exc) from None
 
-    @_locked
+    @locked
     def observations(self, segment_ids) -> list[str]:
         out, start = [], None
         for k, token in enumerate(segment_ids):
@@ -298,7 +306,7 @@ class QwenTurnRenderer:
                       "content": content_parts(text, self._mcp_images) if self._images else text}
                 for i, text in enumerate(observations)]
 
-    @_locked
+    @locked
     def next_prompt(self, prompt_ids, completion_ids, observations) -> list[int] | None:
         extra = {"previous_multi_modal_data": self.multi_modal_data} if self._images else {}
         rendered = self._r.bridge_to_next_turn(list(prompt_ids), list(completion_ids),
@@ -306,12 +314,15 @@ class QwenTurnRenderer:
         if rendered is None:
             return None
         if self._images and getattr(rendered, "multi_modal_data", None) is not None:
-            from .images import split_images
-
             self.multi_modal_data = rendered.multi_modal_data
-            for text in observations:
-                self.images.extend(split_images(text, self._mcp_images)[1])
+            self.images.extend(self._observation_images(observations))
         return [int(t) for t in rendered.token_ids]
+
+    def _observation_images(self, observations) -> list[str]:
+        """The images a turn's observations show, in prompt order."""
+        from .images import split_images
+
+        return [uri for text in observations for uri in split_images(text, self._mcp_images)[1]]
 
     def _tail(self, ids) -> list[int]:
         """The ids after the last <|im_start|>: role line, and any opened <think>."""
@@ -331,14 +342,14 @@ class QwenTurnRenderer:
                 return [self._think, *ids]
         return ids
 
-    @_locked
+    @locked
     def reasoning_unclosed(self, prompt_ids, completion_ids) -> bool:
         ids = list(completion_ids)
         if self._think_end in ids:
             return False
         return self._think in ids or self._think in self._tail(prompt_ids)
 
-    @_locked
+    @locked
     def span_is_canonical(self, prompt_ids, completion_ids) -> bool:
         """Round trip: parse the span to a message, render that message as an
         assistant turn, and require the span's own tokens, so no text can pose
@@ -370,20 +381,20 @@ class QwenTurnRenderer:
         # markup was already refused by the literal check above.
         return self.whitespace_free(tail) == self.whitespace_free(expected)
 
-    @_locked
+    @locked
     def render_messages(self, messages) -> list[int]:
         """A whole conversation (system, user, assistant and tool messages), as
         the pinned template renders it with the harness tools."""
         rendered = self._r.render(list(messages), tools=self._shown_tools, add_generation_prompt=False)
         return [int(t) for t in rendered.token_ids]
 
-    @_locked
+    @locked
     def whitespace_free(self, ids) -> str:
         """The decoded text with every whitespace run erased: what
         ``span_is_canonical`` compares when the parser strips parameter values."""
         return re.sub(r"\s+", "", self._tokenizer.decode(list(ids), skip_special_tokens=False))
 
-    @_locked
+    @locked
     def assistant_message(self, completion_ids) -> dict:
         parsed = self._parse(completion_ids)
         message = {"role": "assistant", "content": parsed.content or ""}
@@ -397,11 +408,18 @@ class QwenTurnRenderer:
         return message
 
 
-def build_renderer(checkpoint_dir: str, spec: HarnessSpec = BASH_VF_B2E4E81):
+def build_renderer(checkpoint_dir: str, spec: HarnessSpec = BASH_VF_B2E4E81, *, family: Family | None = None):
     """The pinned `renderers` renderer for this checkpoint's tokenizer, as verifiers' train
-    client builds it (`create_renderer(load_tokenizer(model), Qwen38RendererConfig())`)."""
-    if spec.renderer not in ("renderers:qwen38@0.1.11", "renderers:qwen35@0.1.11"):
-        raise ValueError(f"{spec.key} renders with {spec.renderer}, not a Qwen3.8 or Qwen3.5 renderer")
+    client builds it (`create_renderer(load_tokenizer(model), Qwen38RendererConfig())`). A native
+    spec renders with its model `family`'s renderer (and the checkpoint's processor when it reads
+    images); any other spec with its own."""
+    if spec.native and family is None:
+        raise ValueError(f"{spec.key} renders with the model's family: pass family")
+    if not spec.native and family is not None:
+        raise ValueError(f"{spec.key} renders with {spec.renderer}, not a model family's")
+    name = family.renderer if family is not None else spec.renderer
+    if name not in ("renderers:qwen38@0.1.11", "renderers:qwen35@0.1.11"):
+        raise ValueError(f"{spec.key} renders with {name}, not a Qwen3.8 or Qwen3.5 renderer")
     # The digest pins this package's sources, not the renderer's: another `renderers` release
     # renders or bridges other tokens (0.1.12 refuses to bridge a turn closed inside its reasoning).
     from importlib.metadata import version
@@ -413,10 +431,11 @@ def build_renderer(checkpoint_dir: str, spec: HarnessSpec = BASH_VF_B2E4E81):
     from renderers.base import load_tokenizer
     from renderers.configs import Qwen35RendererConfig, Qwen38RendererConfig
 
-    if spec.renderer == "renderers:qwen38@0.1.11":
+    if name == "renderers:qwen38@0.1.11":
         return create_renderer(load_tokenizer(checkpoint_dir), Qwen38RendererConfig())
     renderer = create_renderer(load_tokenizer(checkpoint_dir), Qwen35RendererConfig())
-    if spec.observation.get("images"):  # the checkpoint's own image processor: the pixels its vision tower reads
+    vision = family.vision if family is not None else spec.observation.get("images")
+    if vision:  # the checkpoint's own image processor: the pixels its vision tower reads
         from transformers import AutoProcessor
 
         renderer._processor = AutoProcessor.from_pretrained(checkpoint_dir)
@@ -432,4 +451,4 @@ def load_turn_renderer(checkpoint_dir: str, tools=("bash", "edit"), *, spec: Har
 
 
 __all__ = ["HIDDEN_PREFIX", "QwenTurnRenderer", "RENDERERS_VERSION", "UnparsableSpan", "build_renderer", "calls_with_ids",
-           "load_turn_renderer", "pinned_tool_calls"]
+           "load_turn_renderer", "locked", "pinned_tool_calls"]

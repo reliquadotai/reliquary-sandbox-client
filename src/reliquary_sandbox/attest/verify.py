@@ -24,8 +24,10 @@ from typing import Any, Protocol
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
+from ..env_spec import function_names
 from .canonical import digest
 from .records import (
+    FUNCTIONS_TOOLS_VERSION,
     KIND_CALL,
     KIND_FINAL,
     KIND_OPEN,
@@ -75,7 +77,8 @@ class Reason(str, Enum):
     OPEN_MISMATCH = "open_mismatch"
     REWARD_OUT_OF_RANGE = "reward_out_of_range"
     TOOL_NOT_OFFERED = "tool_not_offered"
-    """A call record names a tool outside record 0's `tools` (a miner's router refuses
+    """A call record names a tool outside record 0's offered set (`tools`, or its env spec's
+    function names for a reliquary-tools/3 episode; a miner's router refuses
     such calls with `not_offered` and never sends them)."""
 
 
@@ -151,9 +154,16 @@ class VerificationResult:
 
     @property
     def tools(self) -> tuple[str, ...] | None:
-        """Record 0's offered tools (pass them as `plan_call(offered=...)`); None when
-        record 0 could not be read."""
-        return self.open.tools if self.open is not None else None
+        """Record 0's offered tools (pass them as `plan_call(offered=...)`): its env spec's
+        function names for a reliquary-tools/3 episode. None when record 0 could not be read."""
+        return _offered_tools(self.open) if self.open is not None else None
+
+
+def _offered_tools(opened: OpenBody) -> tuple[str, ...]:
+    """The tool names record 0 lets calls use."""
+    if opened.tools_version == FUNCTIONS_TOOLS_VERSION:
+        return function_names(opened.env_spec)
+    return opened.tools
 
 
 def _call_follows(previous: CallBody | None, current: CallBody) -> bool:
@@ -219,6 +229,7 @@ def _verify(transcript, directory, token_verifier, expected, grading_grace_s):
     if first_body.kind != KIND_OPEN:
         return VerificationResult((Reason.MALFORMED,), claims)
     opened: OpenBody = first_body
+    offered = _offered_tools(opened)
     key_id = first_record["key_id"]
     key = directory.public_key(first_record["machine_id"], key_id, opened.at)
     if key is None:
@@ -261,11 +272,17 @@ def _verify(transcript, directory, token_verifier, expected, grading_grace_s):
                 flag(Reason.MACHINE_MISMATCH)
             if body.env != claims.env or body.budgets != claims.budgets:
                 flag(Reason.OPEN_MISMATCH)
+            # A token without tools_version opens a legacy version, a /3 token a /3 one.
+            if (claims.tools_version == FUNCTIONS_TOOLS_VERSION) != (
+                    body.tools_version == FUNCTIONS_TOOLS_VERSION):
+                flag(Reason.OPEN_MISMATCH)
         elif body.kind == KIND_CALL:
             if not _call_follows(calls[-1] if calls else None, body):
                 flag(Reason.CALL_ORDER)
-            if body.tool not in opened.tools:
+            if body.tool not in offered:
                 flag(Reason.TOOL_NOT_OFFERED)
+            if body.images is not None and opened.tools_version != FUNCTIONS_TOOLS_VERSION:
+                flag(Reason.MALFORMED)  # only a reliquary-tools/3 session records images
             calls.append(body)
         elif body.kind == KIND_FINAL:
             final = body
@@ -389,7 +406,8 @@ def heartbeat_valid(report: Any, directory: MachineDirectory, *, now: int, max_a
     return HeartbeatCheck(None if valid else HeartbeatReason.BAD_SIGNATURE)
 
 
-OPEN_REFUSAL_REASONS = ("open_failed", "no_free_slot", "no_free_resources", "task_refused")
+OPEN_REFUSAL_REASONS = ("open_failed", "no_free_slot", "no_free_resources", "task_refused",
+                        "tools_version_unsupported")
 """Why a gateway refused (or failed) a fresh token, for a reason that is not the miner's."""
 _OPEN_REFUSAL_FIELDS = frozenset({"kind", "machine_id", "key_id", "session_id", "token_sha256", "reason", "at"})
 
@@ -399,8 +417,8 @@ def open_refusal_valid(receipt: Any, directory: MachineDirectory, *, machine_id:
                        clock_skew_s: int = CLOCK_SKEW_S) -> bool:
     """Whether ``receipt`` is a gateway's signed refusal (or failure) of exactly this session's token on
     exactly this machine, for a reason that is not the miner's (a failed preparation, no free slot or
-    resources, claims this machine cannot serve). The gateway spends the token when it signs one, so the
-    token can never open a box afterwards. Pure, never raises: anything malformed is False."""
+    resources, claims this machine cannot serve, a tools version the task does not offer). The gateway
+    spends the token when it signs one, so the token can never open a box afterwards. Pure, never raises: anything malformed is False."""
     import time as _time
 
     from .signing import OPEN_REFUSAL_DOMAIN, signature_valid

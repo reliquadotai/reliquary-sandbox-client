@@ -44,13 +44,15 @@ class Outcome:
 
 
 Generate = Callable[[Sequence[int], "int | None"], Awaitable[Turn]]
-Answer = Callable[[int, Sequence[tuple[str, str, str]], str], Awaitable[str]]
+Answer = Callable[[int, Sequence[tuple[str, str, str]], str], Awaitable["str | list[dict]"]]
+"""An answer is the observation text, or (native@1) the call's content blocks."""
 
 
-async def play(*, renderer: QwenTurnRenderer, prompt: str, max_turns: int, generate: Generate,
+async def play(*, renderer: QwenTurnRenderer, prompt: str | None, max_turns: int, generate: Generate,
                answer: Answer, closed: Callable[[], bool]) -> Outcome:
     """`generate(prompt_ids, bridged_from)` runs one turn; `closed()` says whether the
-    episode has ended (a final was received)."""
+    episode has ended (a final was received). `prompt` goes to `renderer.initial_ids` (None for
+    native@1, whose first message is the env spec's)."""
     prompt_ids = await asyncio.to_thread(renderer.initial_ids, prompt)
     bridged_from: int | None = None
     turns: list[Turn] = []

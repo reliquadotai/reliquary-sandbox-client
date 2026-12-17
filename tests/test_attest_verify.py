@@ -344,3 +344,66 @@ def test_a_call_to_a_tool_record_zero_does_not_offer_is_refused(keys):
 def test_calls_to_offered_tools_are_not_flagged(keys):
     result = verify(keys, transcript(*keys, claims(), outputs=("a", "b"), tools=("bash",)))
     assert result.ok, result.reasons
+
+
+def test_a_functions_session_offers_the_env_specs_function_names(keys):
+    from episode_fixtures import env_spec
+
+    def functions_transcript(spec):
+        return transcript(*keys, claims(tools_version="reliquary-tools/3"), tools=("functions",),
+                          tools_version="reliquary-tools/3", env_spec=spec)
+
+    # The fixture's calls are `bash`, one of this spec's functions.
+    result = verify(keys, functions_transcript(env_spec()))
+    assert result.ok, result.reasons
+    assert result.tools == ("bash", "view_reference")
+    spec = env_spec(functions=[env_spec()["functions"][0]])
+    result = verify(keys, functions_transcript(spec))
+    assert result.reasons == (Reason.TOOL_NOT_OFFERED,)
+    assert result.tools == ("view_reference",)
+
+
+def test_call_images_in_a_legacy_session_are_malformed(keys):
+    from episode_fixtures import PNG
+
+    data = transcript(*keys, claims(), outputs=("a", "b"))
+    data["records"][1] = resign(keys[1], dict(data["records"][1]["body"], images=[PNG]))
+    rechain(data, keys[1], 2)
+    assert verify(keys, data).reasons == (Reason.MALFORMED,)
+
+
+def test_call_images_in_a_functions_session_verify(keys):
+    from episode_fixtures import PNG, env_spec
+
+    data = transcript(*keys, claims(tools_version="reliquary-tools/3"), outputs=("a", "b"),
+                      tools=("functions",),
+                      tools_version="reliquary-tools/3", env_spec=env_spec())
+    data["records"][1] = resign(keys[1], dict(data["records"][1]["body"], images=[PNG]))
+    rechain(data, keys[1], 2)
+    assert verify(keys, data).ok
+
+
+def test_record_zero_must_open_the_tools_version_the_token_asked_for(keys):
+    from episode_fixtures import env_spec
+
+    functions = dict(tools=("functions",), tools_version="reliquary-tools/3", env_spec=env_spec())
+    assert verify(keys, transcript(*keys, claims(tools_version="reliquary-tools/3"), **functions)).ok
+    # A /3 token with a legacy record 0, and a legacy token with a /3 record 0.
+    assert verify(keys, transcript(*keys, claims(tools_version="reliquary-tools/3"))).reasons == (
+        Reason.OPEN_MISMATCH,)
+    assert verify(keys, transcript(*keys, claims(), **functions)).reasons == (Reason.OPEN_MISMATCH,)
+
+
+@pytest.mark.parametrize("reason", ["no_free_slot", "tools_version_unsupported"])
+def test_a_signed_open_refusal_is_valid(keys, reason):
+    from reliquary_sandbox.attest import OPEN_REFUSAL_DOMAIN, open_refusal_valid
+
+    machine = keys[1]
+    document = {"kind": "open_refusal", "machine_id": MACHINE, "key_id": machine.key_id,
+                "session_id": "s-1", "token_sha256": "t" * 64, "reason": reason, "at": 1_000_000}
+    receipt = {"document": document, "signature": machine.sign(OPEN_REFUSAL_DOMAIN, document)}
+    assert open_refusal_valid(receipt, directory_for(machine), machine_id=MACHINE, session_id="s-1",
+                              token_sha256="t" * 64, now=1_000_010)
+    receipt["document"] = dict(document, reason="bogus")
+    assert not open_refusal_valid(receipt, directory_for(machine), machine_id=MACHINE,
+                                  session_id="s-1", token_sha256="t" * 64, now=1_000_010)

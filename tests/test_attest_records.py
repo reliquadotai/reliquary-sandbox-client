@@ -252,3 +252,137 @@ def test_step_comes_alone_and_with_its_tools_version():
                            (STEP_TOOLS_VERSION, ("bash", "step"))):
         with pytest.raises(RecordError):
             OpenBody(**base, tools_version=version, tools=tools)
+
+
+def _legacy_bodies():
+    from episode_fixtures import budgets
+
+    common = dict(i=0, session_id="s-1", machine_id="machine-1", token_sha256="t" * 64, image=IMAGE,
+                  env="fake-env", env_package="fake-env==1.0", setup_output_sha256="0" * 64,
+                  budgets=budgets(), at=1_000_010)
+    return [
+        OpenBody(**common, tools_version="reliquary-tools/1", tools=("bash", "edit")),
+        OpenBody(**common, tools_version="reliquary-tools/2", tools=("step",)),
+        CallBody(i=1, session_id="s-1", turn=0, k=0, tool="bash", arguments={"command": "echo 0"},
+                 output="hello\n", exit_code=0, truncated=False, timed_out=False, cpu_ms=5,
+                 wall_ms=40, at=1_000_011, prev="0" * 64),
+    ]
+
+
+# Frozen before reliquary-tools/3: a legacy record must hash exactly as it always did.
+_LEGACY_HASHES = [
+    "823cf7ccf501000b4b504d4ab33909bab513154905b4be5eacc5b107147b2d99",
+    "35b1526a609af5cc0d260ced0a1b5c9fffb5f4d79ede1fd6a6daa098828cf28b",
+    "7a29fe2f05a158462749940dc953313ec864b3eee6361874c796a4f203335eca",
+]
+_LEGACY_CLAIMS_HASH = "1cebd15c4b24a233a5f2d8fc620cb072f1e2d7275ebe38db1c28c99afad3abf3"
+
+
+def test_a_legacy_record_round_trips_with_the_same_chain_hash():
+    for body, frozen in zip(_legacy_bodies(), _LEGACY_HASHES, strict=True):
+        data = body.to_dict()
+        assert "env_spec" not in data and "images" not in data
+        assert parse_body(data) == body
+        assert chain_hash(body) == chain_hash(data) == frozen
+    data = claims(now=1_000_000).to_dict()
+    assert "tools_version" not in data
+    assert SessionClaims.from_dict(data) == claims(now=1_000_000)
+    assert digest(data) == _LEGACY_CLAIMS_HASH
+
+
+def _functions_open(**overrides):
+    from episode_fixtures import env_spec
+
+    values = dict(tools=("functions",), tools_version="reliquary-tools/3", env_spec=env_spec())
+    values.update(overrides)
+    return open_body(**values)
+
+
+def test_a_functions_session_carries_its_env_spec_in_record_zero():
+    from episode_fixtures import env_spec
+
+    from reliquary_sandbox.attest.records import FUNCTIONS, FUNCTIONS_TOOLS_VERSION
+
+    assert (FUNCTIONS, FUNCTIONS_TOOLS_VERSION) == ("functions", "reliquary-tools/3")
+    body = _functions_open()
+    data = body.to_dict()
+    assert data["tools"] == ["functions"] and data["env_spec"] == env_spec()
+    assert parse_body(data) == body
+    assert chain_hash(parse_body(data)) == chain_hash(data)
+
+
+@pytest.mark.parametrize("overrides", [
+    {"env_spec": None},
+    {"tools": ("bash",)},
+    {"tools_version": "reliquary-tools/1"},
+    {"tools_version": "reliquary-tools/2", "tools": ("step",)},
+    {"tools": ("bash", "functions")},
+])
+def test_functions_tools_version_and_env_spec_go_together(overrides):
+    with pytest.raises(RecordError):
+        _functions_open(**overrides)
+
+
+def test_a_legacy_record_zero_carrying_an_env_spec_is_refused():
+    from episode_fixtures import env_spec
+
+    with pytest.raises(RecordError):
+        open_body(env_spec=env_spec())
+
+
+def test_record_zero_refuses_a_malformed_env_spec():
+    data = _functions_open().to_dict()
+    data["env_spec"]["modalities"] = ["text"]
+    with pytest.raises(RecordError):
+        parse_body(data)
+    data["env_spec"] = None
+    with pytest.raises(RecordError):
+        parse_body(data)
+
+
+def _call(**overrides):
+    values = dict(i=1, session_id="s", turn=0, k=0, tool="view_reference", arguments={},
+                  output="<image 0>", exit_code=0, truncated=False, timed_out=False, cpu_ms=1,
+                  wall_ms=2, at=3, prev="0" * 64)
+    values.update(overrides)
+    return CallBody(**values)
+
+
+def test_a_call_record_carries_its_images_apart_from_its_text():
+    from episode_fixtures import PNG
+
+    body = _call(images=(PNG, PNG))
+    data = body.to_dict()
+    assert data["images"] == [PNG, PNG] and data["output"] == "<image 0>"
+    assert parse_body(data) == body
+    assert chain_hash(parse_body(data)) == chain_hash(data)
+    assert "images" not in _call().to_dict()
+    assert parse_body(_call(images=()).to_dict()).images == ()
+
+
+@pytest.mark.parametrize("images", [
+    ["https://x/y.png"], ["data:image/png;base64,"], [1], "data:image/png;base64,AAAA", None,
+    ["data:image/png;base64,AAAA"] * 9,
+])
+def test_call_images_must_be_at_most_eight_data_uris(images):
+    data = _call().to_dict()
+    data["images"] = images
+    with pytest.raises(RecordError):
+        parse_body(data)
+    if isinstance(images, list):
+        with pytest.raises(RecordError):
+            _call(images=tuple(images))
+
+
+def test_a_token_may_ask_for_the_functions_tools_version(validator):
+    session = claims(tools_version="reliquary-tools/3")
+    token = issue_session_token(session, validator)
+    assert token["claims"]["tools_version"] == "reliquary-tools/3"
+    assert verify_session_token(token, keys(validator)) == session
+    for bad in ("reliquary-tools/1", "reliquary-tools/2", None, 3):
+        data = session.to_dict()
+        data["tools_version"] = bad
+        with pytest.raises(RecordError):
+            SessionClaims.from_dict(data)
+    with pytest.raises(RecordError):
+        claims(tools_version="reliquary-tools/2")

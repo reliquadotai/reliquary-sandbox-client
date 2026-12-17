@@ -15,6 +15,7 @@ from collections.abc import Mapping
 from dataclasses import asdict, dataclass, fields
 from typing import Any
 
+from ..env_spec import EnvSpecError, check_env_spec, is_data_uri
 from .canonical import digest
 from .signing import RECORD_DOMAIN, TOKEN_DOMAIN, Signer, signature_valid
 
@@ -32,9 +33,14 @@ FINAL_STATUSES = frozenset({STATUS_GRADED, STATUS_EXPIRED, STATUS_BUDGET_EXHAUST
                             STATUS_ABORTED, STATUS_BOX_FAILED})
 TOKEN_VERSION = 1
 TOOLS = frozenset({"bash", "edit", "step"})
+"""The tools a record 0 may offer (`reliquary-tools/1`)."""
 STEP_TOOLS_VERSION = "reliquary-tools/2"
 """The tools version of an episode offering `step` (an env server's actions): only it, and only those."""
-"""The tools a record 0 may offer (`reliquary-tools/1`)."""
+FUNCTIONS = "functions"
+FUNCTIONS_TOOLS_VERSION = "reliquary-tools/3"
+"""The tools version of an episode offering its env spec's functions: record 0 carries `env_spec`
+and `tools == ("functions",)`."""
+MAX_CALL_IMAGES = 8
 _INT_BOUND = 2**63
 _ENVELOPE_KEYS = frozenset({"body", "machine_id", "key_id", "signature"})
 
@@ -71,9 +77,19 @@ def _exit_code(data: Mapping[str, Any]) -> int:
     return value
 
 
-def _exact_keys(data: Any, keys: set[str] | frozenset[str], what: str) -> Mapping[str, Any]:
-    if not isinstance(data, Mapping) or set(data) != set(keys):
+def _exact_keys(data: Any, keys: set[str] | frozenset[str], what: str,
+                optional: frozenset[str] = frozenset()) -> Mapping[str, Any]:
+    """`optional` keys may be absent (a record written before they existed)."""
+    if not isinstance(data, Mapping) or not set(keys) - optional <= set(data) <= set(keys):
         raise RecordError(f"{what} has unexpected or missing fields")
+    return data
+
+
+def _without_none(data: dict[str, Any], *names: str) -> dict[str, Any]:
+    """Drop the optional keys left unset, so a legacy record keeps its exact bytes."""
+    for name in names:
+        if data[name] is None:
+            del data[name]
     return data
 
 
@@ -111,14 +127,22 @@ class SessionClaims:
     issued_at: int
     expires_at: int
     budgets: Budgets
+    tools_version: str | None = None
+    """None: the gateway's legacy tools versions; else FUNCTIONS_TOOLS_VERSION (an env-spec session)."""
+
+    def __post_init__(self) -> None:
+        if self.tools_version not in (None, FUNCTIONS_TOOLS_VERSION):
+            raise RecordError(f"a token's tools_version is absent or {FUNCTIONS_TOOLS_VERSION}")
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        return _without_none(asdict(self), "tools_version")
 
     @classmethod
     def from_dict(cls, data: Any) -> SessionClaims:
         names = {f.name for f in fields(cls)}
-        data = _exact_keys(data, names, "session claims")
+        data = _exact_keys(data, names, "session claims", frozenset({"tools_version"}))
+        if "tools_version" in data and data["tools_version"] != FUNCTIONS_TOOLS_VERSION:
+            raise RecordError(f"a token's tools_version is absent or {FUNCTIONS_TOOLS_VERSION}")
         values: dict[str, Any] = {
             name: _field(data, name, str)
             for name in ("session_id", "hotkey", "engagement", "env", "split", "image",
@@ -127,6 +151,7 @@ class SessionClaims:
         for name in ("index", "issued_at", "expires_at"):
             values[name] = _uint(data, name)
         values["budgets"] = Budgets.from_dict(data["budgets"])
+        values["tools_version"] = data.get("tools_version")
         if not values["session_id"] or not values["machine_id"]:
             raise RecordError("session_id and machine_id are required")
         if "@sha256:" not in values["image"]:
@@ -164,6 +189,8 @@ def verify_session_token(token: Any, public_keys: Mapping[str, Any]) -> SessionC
 
 
 def _check_tools(value: Any) -> tuple[str, ...]:
+    if isinstance(value, (list, tuple)) and list(value) == [FUNCTIONS]:
+        return tuple(value)
     if (not isinstance(value, (list, tuple)) or not value
             or not all(isinstance(tool, str) for tool in value)
             or list(value) != sorted(set(value)) or not set(value) <= TOOLS):
@@ -182,16 +209,28 @@ class OpenBody:
     env_package: str
     tools_version: str
     tools: tuple[str, ...]
-    """The task's offered tools: sorted, unique, non-empty, a subset of TOOLS. Miners and
-    validators pass them to `observation.plan_call(offered=...)`."""
+    """The task's offered tools: sorted, unique, non-empty, a subset of TOOLS, or `("functions",)`
+    for a FUNCTIONS_TOOLS_VERSION episode, whose offered set is `function_names(env_spec)`.
+    Miners and validators pass the offered set to `observation.plan_call(offered=...)`."""
     setup_output_sha256: str
     budgets: Budgets
     at: int
     prev: None = None
     kind: str = KIND_OPEN
+    env_spec: dict[str, Any] | None = None
+    """The `reliquary-env/1` spec of a FUNCTIONS_TOOLS_VERSION episode; None otherwise."""
 
     def __post_init__(self) -> None:
         _check_tools(self.tools)
+        functions = self.tools_version == FUNCTIONS_TOOLS_VERSION
+        if functions != (self.env_spec is not None) or functions != (tuple(self.tools) == (FUNCTIONS,)):
+            raise RecordError(f"an episode has an env spec and offers {FUNCTIONS} exactly when its "
+                              f"tools version is {FUNCTIONS_TOOLS_VERSION}")
+        if self.env_spec is not None:
+            try:
+                check_env_spec(self.env_spec)
+            except EnvSpecError as exc:
+                raise RecordError(f"invalid env spec: {exc}") from exc
         if ("step" in self.tools) != (self.tools_version == STEP_TOOLS_VERSION):
             raise RecordError(f"an episode offers step exactly when its tools version is {STEP_TOOLS_VERSION}")
         if "step" in self.tools and tuple(self.tools) != ("step",):
@@ -200,11 +239,13 @@ class OpenBody:
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
         data["tools"] = list(self.tools)
-        return data
+        return _without_none(data, "env_spec")
 
     @classmethod
     def from_dict(cls, data: Any) -> OpenBody:
-        data = _exact_keys(data, {f.name for f in fields(cls)}, "open record")
+        data = _exact_keys(data, {f.name for f in fields(cls)}, "open record", frozenset({"env_spec"}))
+        if "env_spec" in data and not isinstance(data["env_spec"], dict):
+            raise RecordError("field 'env_spec' has the wrong type")
         if data["kind"] != KIND_OPEN or data["prev"] is not None:
             raise RecordError("not an open record")
         return cls(
@@ -220,6 +261,7 @@ class OpenBody:
             setup_output_sha256=_field(data, "setup_output_sha256", str),
             budgets=Budgets.from_dict(data["budgets"]),
             at=_uint(data, "at"),
+            env_spec=data.get("env_spec"),
         )
 
 
@@ -240,15 +282,30 @@ class CallBody:
     at: int
     prev: str
     kind: str = KIND_CALL
+    images: tuple[str, ...] | None = None
+    """The output's images (data URIs, at most MAX_CALL_IMAGES), apart from its text; None
+    when the session records none (every legacy session)."""
+
+    def __post_init__(self) -> None:
+        if self.images is not None and (
+                not isinstance(self.images, tuple) or len(self.images) > MAX_CALL_IMAGES
+                or not all(is_data_uri(image) for image in self.images)):
+            raise RecordError(f"images must be at most {MAX_CALL_IMAGES} image data URIs")
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        data = asdict(self)
+        if self.images is not None:
+            data["images"] = list(self.images)
+        return _without_none(data, "images")
 
     @classmethod
     def from_dict(cls, data: Any) -> CallBody:
-        data = _exact_keys(data, {f.name for f in fields(cls)}, "call record")
+        data = _exact_keys(data, {f.name for f in fields(cls)}, "call record", frozenset({"images"}))
         if data["kind"] != KIND_CALL:
             raise RecordError("not a call record")
+        images = data.get("images")
+        if "images" in data and not isinstance(images, list):
+            raise RecordError("field 'images' has the wrong type")
         return cls(
             i=_uint(data, "i"),
             session_id=_field(data, "session_id", str),
@@ -264,6 +321,7 @@ class CallBody:
             wall_ms=_uint(data, "wall_ms"),
             at=_uint(data, "at"),
             prev=_field(data, "prev", str),
+            images=None if images is None else tuple(images),
         )
 
 

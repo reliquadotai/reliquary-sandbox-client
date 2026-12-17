@@ -18,6 +18,9 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+from .control_tools import DEFAULT_CONTROL_TOOLS
+from .env_spec import ROUTES, check_env_spec, function_names
+
 # `step`: one action sent to an env server (an OpenEnv task); its episodes carry tools version reliquary-tools/2.
 TOOLS = frozenset({"bash", "edit", "step"})
 IMAGE_DIGEST = re.compile(r"[^@\s]+@sha256:[0-9a-f]{64}")
@@ -313,8 +316,24 @@ class SandboxTask:
     """Controlled egress (TaskNetwork); None = offline in every phase."""
     services: tuple[TaskService, ...] = ()
     """Sidecars (TaskService), reached by name from the task's boxes."""
+    env_spec: Mapping[str, Any] | None = None
+    """The `reliquary-env/1` spec a reliquary-tools/3 session signs in record 0; None = the task
+    serves only the legacy tools versions. `tools` keeps its legacy meaning either way."""
+    function_routes: Mapping[str, str] | None = None
+    """How the gateway runs each of `env_spec`'s functions (a ROUTES value); set with `env_spec`."""
+    control_tools: tuple[str, ...] = DEFAULT_CONTROL_TOOLS
+    """Tools that switch or reset the task (`control_tools`): never offered, and a call to one is refused before
+    it reaches the env, a `step` action calling one included."""
 
     def __post_init__(self) -> None:
+        if (self.env_spec is None) != (self.function_routes is None):
+            raise ValueError("env_spec and function_routes are set together")
+        if self.env_spec is not None:
+            check_env_spec(self.env_spec)  # EnvSpecError is a ValueError
+            routes = self.function_routes
+            if (not isinstance(routes, Mapping) or tuple(sorted(routes)) != function_names(self.env_spec)
+                    or not all(route in ROUTES for route in routes.values())):
+                raise ValueError(f"function_routes must map each env spec function to one of {sorted(ROUTES)}")
         if not isinstance(self.services, tuple) or not all(
                 isinstance(svc, TaskService) for svc in self.services):
             raise TypeError("services must be a tuple of TaskService")

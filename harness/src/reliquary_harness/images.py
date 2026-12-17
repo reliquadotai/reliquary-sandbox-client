@@ -21,6 +21,11 @@ MAX_IMAGES = 32
 _MCP_IMAGE_KEYS = {"type", "data", "mimeType", "annotations", "_meta"}
 
 
+def is_image_uri(value: Any) -> bool:
+    """`value` is an inline image (png, jpeg, webp or gif data URI)."""
+    return isinstance(value, str) and _DATA_URI.match(value) is not None
+
+
 def _image_uri(value: Any, mcp: bool = False) -> str | None:
     if isinstance(value, str) and _DATA_URI.match(value):
         return value
@@ -105,4 +110,4 @@ def decode_image(uri: str):
     return Image.open(io.BytesIO(base64.b64decode(uri.split(",", 1)[1]))).convert("RGB")
 
 
-__all__ = ["MAX_IMAGES", "content_parts", "decode_image", "engine_prompt", "prompt_images", "split_images"]
+__all__ = ["MAX_IMAGES", "content_parts", "decode_image", "engine_prompt", "is_image_uri", "prompt_images", "split_images"]

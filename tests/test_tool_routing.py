@@ -135,3 +135,12 @@ async def test_concurrent_answers_are_served_one_at_a_time():
     await asyncio.sleep(0.01)
     assert await router.answer(0, calls, "b") == "x\n"
     assert await first == "x\n"
+
+
+async def test_a_content_router_answers_a_refused_call_with_one_text_block():
+    episode = FakeEpisode({"ls": "x\n"})
+    router = ToolRouter(episode, content=True)
+    assert await router.answer(3, CALLS, "a") == [{"type": "text", "text": "x\n"}]
+    assert await router.answer(3, CALLS, "b") == [{"type": "text", "text": INVALID_JSON}]
+    assert await router.answer(3, CALLS, "a") == [{"type": "text", "text": "x\n"}]
+    assert len(episode.calls) == 1
