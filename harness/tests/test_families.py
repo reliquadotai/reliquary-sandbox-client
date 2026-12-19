@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import shutil
 
 import pytest
@@ -12,6 +13,7 @@ from reliquary_harness.families import (
     get_family,
 )
 from reliquary_harness.native import NATIVE_V1
+from reliquary_harness.qwen4 import ModuleFamily
 from reliquary_harness.spec import (
     BASH_VF_B2E4E81,
     CODEX_V1,
@@ -26,10 +28,12 @@ from reliquary_harness.spec import (
 )
 
 
-def test_the_launch_families_are_qwen38_text_and_qwen35_vision():
+def test_the_families_are_qwen38_text_qwen35_vision_and_qwen4_text():
+    sha = hashlib.sha256((spec_module._package_dir() / "qwen4.py").read_bytes()).hexdigest()
     assert FAMILIES == {"qwen38": Family("qwen38", "renderers:qwen38@0.1.11", False),
-                        "qwen35": Family("qwen35", "renderers:qwen35@0.1.11", True)}
-    assert MODEL_PREFIXES == (("Qwen/Qwen3.8-", "qwen38"), ("Qwen/Qwen3.5-", "qwen35"))
+                        "qwen35": Family("qwen35", "renderers:qwen35@0.1.11", True),
+                        "qwen4": ModuleFamily("qwen4", "reliquary-harness:qwen4@1", False, sha)}
+    assert MODEL_PREFIXES == (("Qwen/Qwen3.8-", "qwen38"), ("Qwen/Qwen3.5-", "qwen35"), ("Qwen/Qwen4-", "qwen4"))
     assert get_family("qwen35") is FAMILIES["qwen35"]
     with pytest.raises(ValueError, match="gemma4"):
         get_family("gemma4")
@@ -38,6 +42,7 @@ def test_the_launch_families_are_qwen38_text_and_qwen35_vision():
 def test_a_model_repo_names_its_family():
     assert family_for_model("Qwen/Qwen3.8-27B").name == "qwen38"
     assert family_for_model("Qwen/Qwen3.5-9B").vision is True
+    assert family_for_model("Qwen/Qwen4-35B-A3B").name == "qwen4"
     assert family_for_model("google/gemma-4-31b") is None
     assert family_for_model("Qwen/Qwen3-8B") is None
 
@@ -74,9 +79,24 @@ def test_a_native_digest_moves_with_its_own_modules(tmp_path, monkeypatch):
     assert NATIVE_V1.digest_for("qwen35") != native
 
 
+def test_the_qwen4_digest_covers_its_renderer_module(monkeypatch):
+    # qwen4.py is not one of native@1's module files: the qwen4 entry carries its sha256, so only that
+    # family's digest moves with it.
+    import dataclasses
+
+    from reliquary_harness import families
+
+    before = {name: NATIVE_V1.digest_for(name) for name in FAMILIES}
+    moved = dataclasses.replace(FAMILIES["qwen4"], renderer_sha256="0" * 64)
+    monkeypatch.setitem(families.FAMILIES, "qwen4", moved)
+    assert NATIVE_V1.digest_for("qwen4") != before["qwen4"]
+    assert {name: NATIVE_V1.digest_for(name) for name in ("qwen38", "qwen35")} == {
+        name: before[name] for name in ("qwen38", "qwen35")}
+
+
 def test_a_native_digest_names_its_family():
     by_family = {name: NATIVE_V1.digest_for(name) for name in FAMILIES}
-    assert by_family["qwen38"] != by_family["qwen35"]
+    assert len(set(by_family.values())) == len(FAMILIES) == 3
     for name, digest in by_family.items():
         assert pinned_family("native", "1", digest) == name
         assert digest_refusal("native", "1", digest) is None
@@ -208,3 +228,21 @@ def test_the_import_scan_sees_lazy_imports():
     assert {"images", "spec", "variant"} <= _sibling_imports("qwen.py")
     assert "codex_patch" in _sibling_imports("codex.py")
     assert "<dynamic>" in _sibling_imports("spec.py")
+
+
+def test_qwen4_is_registered_without_touching_a_covered_module():
+    from reliquary_harness import qwen4
+
+    qwen4.register()   # idempotent
+    assert FAMILIES["qwen4"] is qwen4.QWEN4 and isinstance(qwen4.QWEN4, Family)
+    assert [name for _, name in MODEL_PREFIXES].count("qwen4") == 1
+    assert "qwen4.py" not in module_files(NATIVE_V1) and "family_renderers.py" not in module_files(NATIVE_V1)
+
+
+def test_family_renderers_send_a_renderers_family_to_qwen_build_renderer(monkeypatch):
+    from reliquary_harness import family_renderers, qwen
+
+    seen = []
+    monkeypatch.setattr(qwen, "build_renderer", lambda path, spec, family: seen.append((path, spec, family)))
+    family_renderers.build_family_renderer("/ckpt", FAMILIES["qwen38"])
+    assert seen == [("/ckpt", NATIVE_V1, FAMILIES["qwen38"])]
