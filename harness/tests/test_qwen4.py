@@ -231,7 +231,7 @@ ENV_SPEC = {"format": "reliquary-env/1", "instructions": "Recreate the design on
 
 @pytest.fixture(scope="module")
 def native():
-    from reliquary_harness.native import load_native_renderer
+    from reliquary_harness.family_renderers import load_native_renderer
 
     return load_native_renderer(CHECKPOINT, ENV_SPEC, family="qwen4")
 

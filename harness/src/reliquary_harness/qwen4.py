@@ -14,14 +14,22 @@ disabled (a `<|im_end|>` in a tool output stays text). Layout, reasoning effort 
 History keeps its reasoning (the encoder's `preserve_thinking` default), so a turn's next prompt is its own
 prompt and sampled ids, closed, then the tool turns and the generation prompt (`bridge_to_next_turn`): every
 prompt extends the one before it. Calls are read as Qwen4's own tool parser reads them (`qwen4_detector.py`:
-values verbatim, typed by the tool's schema). Text only: an image or other media part is refused."""
+values verbatim, typed by the tool's schema). Text only: an image or other media part is refused.
+
+Importing it registers the `qwen4` family (the package's `__init__` does), so that no byte of the modules
+native@1's digest covers changes: every other digest stays. The entry carries this module's sha256, which
+the qwen4 digest hashes with it (`spec.harness_digest`)."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from . import families as _families
 
 IM_START, IM_END, THINK_O, THINK_C = "<|im_start|>", "<|im_end|>", "<think>", "</think>"
 TOOL_CALL_O, TOOL_CALL_C = "<tool_call>", "</tool_call>"
@@ -373,4 +381,26 @@ def build_renderer(checkpoint_dir: str, *, effort: str = "high") -> Qwen4Rendere
     return Qwen4Renderer(AutoTokenizer.from_pretrained(tokenizer_dir(checkpoint_dir)), effort=effort)
 
 
-__all__ = ["EFFORTS", "Qwen4Renderer", "build_renderer", "tokenizer_dir"]
+@dataclass(frozen=True)
+class ModuleFamily(_families.Family):
+    """A family rendered by a module of this package: the entry carries the module's sha256."""
+
+    renderer_sha256: str = ""
+
+
+QWEN4_RENDERER = "reliquary-harness:qwen4@1"
+QWEN4 = ModuleFamily("qwen4", QWEN4_RENDERER, False, hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
+"""Text only: the engine client sends no Qwen4 image features."""
+
+
+def register() -> None:
+    """Add `qwen4` to `families.FAMILIES` and `Qwen/Qwen4-` to its model prefixes (idempotent)."""
+    _families.FAMILIES.setdefault(QWEN4.name, QWEN4)
+    if all(name != QWEN4.name for _, name in _families.MODEL_PREFIXES):
+        _families.MODEL_PREFIXES = (*_families.MODEL_PREFIXES, ("Qwen/Qwen4-", QWEN4.name))
+
+
+register()
+
+__all__ = ["EFFORTS", "QWEN4", "QWEN4_RENDERER", "ModuleFamily", "Qwen4Renderer", "build_renderer", "register",
+           "tokenizer_dir"]

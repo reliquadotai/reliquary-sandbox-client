@@ -12,8 +12,10 @@ later, the sandbox gateway (observations). Nothing here runs a tool or loads a m
   read back carry the canonical names the gateway runs.
 * `qwen.py`: `QwenTurnRenderer`, render and parse in the pinned Qwen3.8 template.
 * `qwen4.py`: Qwen4's chat format (its official encoder's ids, its tool parser's reading), the renderer
-  `native@1` uses for the `qwen4` family (`families.py`); that family's digest covers it by the sha256 its entry
-  carries. Tests: `RELIQUARY_TEST_QWEN4_CHECKPOINT` (a Qwen/Qwen4-35B-A3B snapshot).
+  `native@1` uses for the `qwen4` family. The package registers that family from this module, so no module
+  another digest covers changes; the qwen4 digest covers this one by the sha256 its entry carries.
+  `family_renderers.py` builds any family's renderer. Tests: `RELIQUARY_TEST_QWEN4_CHECKPOINT` (a
+  Qwen/Qwen4-35B-A3B snapshot).
 * `mini.py`: mini-swe-agent's text-based harness (`MINI_SWE_V1`, `mini-swe@1`): one fenced
   bash block per turn, mini's observation and format-error texts (MIT, see
   `MINI_SWE_AGENT_LICENSE.md`), the submit command ending the episode.

@@ -13,6 +13,7 @@ from reliquary_harness.families import (
     get_family,
 )
 from reliquary_harness.native import NATIVE_V1
+from reliquary_harness.qwen4 import ModuleFamily
 from reliquary_harness.spec import (
     BASH_VF_B2E4E81,
     CODEX_V1,
@@ -31,7 +32,7 @@ def test_the_families_are_qwen38_text_qwen35_vision_and_qwen4_text():
     sha = hashlib.sha256((spec_module._package_dir() / "qwen4.py").read_bytes()).hexdigest()
     assert FAMILIES == {"qwen38": Family("qwen38", "renderers:qwen38@0.1.11", False),
                         "qwen35": Family("qwen35", "renderers:qwen35@0.1.11", True),
-                        "qwen4": Family("qwen4", "reliquary-harness:qwen4@1", False, sha)}
+                        "qwen4": ModuleFamily("qwen4", "reliquary-harness:qwen4@1", False, sha)}
     assert MODEL_PREFIXES == (("Qwen/Qwen3.8-", "qwen38"), ("Qwen/Qwen3.5-", "qwen35"), ("Qwen/Qwen4-", "qwen4"))
     assert get_family("qwen35") is FAMILIES["qwen35"]
     with pytest.raises(ValueError, match="gemma4"):
@@ -157,7 +158,6 @@ IDLE_IMPORTS = {
     ("spec.py", "terminus"): _always,    # builds TERMINUS_2_V1's data, hashed by spec_sha256
     ("spec.py", "catalog"): _always,     # get_spec: which spec a key names, not how it renders
     ("spec.py", "families"): _always,    # harness_digest: the family entry is hashed as data
-    ("native.py", "qwen4"): _always,     # the qwen4 family entry carries qwen4.py's sha256 (renderer_sha256)
     # QwenTurnRenderer reads images only for a spec that shows them (`observation.images`).
     ("qwen.py", "images"): lambda spec: not spec.observation.get("images"),
 }
@@ -228,3 +228,21 @@ def test_the_import_scan_sees_lazy_imports():
     assert {"images", "spec", "variant"} <= _sibling_imports("qwen.py")
     assert "codex_patch" in _sibling_imports("codex.py")
     assert "<dynamic>" in _sibling_imports("spec.py")
+
+
+def test_qwen4_is_registered_without_touching_a_covered_module():
+    from reliquary_harness import qwen4
+
+    qwen4.register()   # idempotent
+    assert FAMILIES["qwen4"] is qwen4.QWEN4 and isinstance(qwen4.QWEN4, Family)
+    assert [name for _, name in MODEL_PREFIXES].count("qwen4") == 1
+    assert "qwen4.py" not in module_files(NATIVE_V1) and "family_renderers.py" not in module_files(NATIVE_V1)
+
+
+def test_family_renderers_send_a_renderers_family_to_qwen_build_renderer(monkeypatch):
+    from reliquary_harness import family_renderers, qwen
+
+    seen = []
+    monkeypatch.setattr(qwen, "build_renderer", lambda path, spec, family: seen.append((path, spec, family)))
+    family_renderers.build_family_renderer("/ckpt", FAMILIES["qwen38"])
+    assert seen == [("/ckpt", NATIVE_V1, FAMILIES["qwen38"])]

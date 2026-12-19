@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
-from .families import QWEN4_RENDERER, Family, get_family
+from .families import Family, get_family
 from .images import is_image_uri
 from .qwen import QwenTurnRenderer, build_renderer, locked
 from .spec import BASH_VF_B2E4E81, HarnessSpec
@@ -121,22 +121,12 @@ def episode_images(env_spec: Mapping[str, Any], call_bodies: Sequence[Mapping[st
     return [*_images_of(env_spec["first_message"]), *_images_of(calls)]
 
 
-def build_family_renderer(checkpoint_dir: str, family: Family):
-    """The base renderer native@1 renders a family's turns with: Qwen4's (`qwen4.py`), any other family's
-    `renderers` one (`qwen.build_renderer`)."""
-    if family.renderer == QWEN4_RENDERER:
-        from .qwen4 import build_renderer as build_qwen4
-
-        return build_qwen4(checkpoint_dir)
-    return build_renderer(checkpoint_dir, NATIVE_V1, family=family)
-
-
 def load_native_renderer(checkpoint_dir: str, env_spec: Mapping[str, Any], *, family: str,
                          refuse: Callable[[BaseException], BaseException] | None = None) -> NativeTurnRenderer:
     model_family = get_family(family)
-    return NativeTurnRenderer(build_family_renderer(checkpoint_dir, model_family), env_spec,
+    return NativeTurnRenderer(build_renderer(checkpoint_dir, NATIVE_V1, family=model_family), env_spec,
                               family=model_family, refuse=refuse)
 
 
-__all__ = ["IMAGE_NOT_READ", "NATIVE_SENTENCE", "NATIVE_V1", "NativeTurnRenderer", "build_family_renderer", "content_of",
-           "episode_images", "load_native_renderer"]
+__all__ = ["IMAGE_NOT_READ", "NATIVE_SENTENCE", "NATIVE_V1", "NativeTurnRenderer", "content_of", "episode_images",
+           "load_native_renderer"]

@@ -6,6 +6,7 @@ variant axes) and the pure functions that interpret it: render and parse a turn
 episode loop (`loop.play`). Contracts pin a spec by `{id, version, digest}`; a different
 installed digest refuses to serve (`spec.digest_refusal`)."""
 
+from . import qwen4 as _qwen4  # noqa: F401  registers the qwen4 family (no covered module changes)
 from .spec import BASH_VF_B2E4E81, SPECS, HarnessSpec, digest_refusal, get_spec
 
 __version__ = "0.1.0"
