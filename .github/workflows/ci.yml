@@ -57,6 +57,19 @@ jobs:
           echo "fe000e3ed39ed12b8d2481d527d44f93c65d37e87645d2dcc80d1bf9d50d2927  $RUNNER_TEMP/tokenizers/teutonic/tokenizer.json" | sha256sum -c -
           curl --fail --location --proto "=https" --max-time 60 --max-filesize 33554432 --output "$RUNNER_TEMP/tokenizers/teutonic/tokenizer_config.json" "https://huggingface.co/ReliquaryForge/teutonic-i-graft-sft-cot-v2/resolve/d5256c5ccc2c06d8f9bf3133b37ab2a5b95a224e/tokenizer_config.json"
           echo "85872dac6c375bb5ef7fb4ff1c5f84eb9ecb2db343d5291925beff696dfb8867  $RUNNER_TEMP/tokenizers/teutonic/tokenizer_config.json" | sha256sum -c -
+      - name: Fetch pinned Qwen4 tokenizer assets (the official encoder is the reference)
+        run: |
+          mkdir -p "$RUNNER_TEMP/qwen4/tokenizer-compat"
+          curl --fail --location --proto "=https" --max-time 60 --max-filesize 33554432 --output "$RUNNER_TEMP/qwen4/tokenizer_config.json" "https://huggingface.co/Qwen/Qwen4-35B-A3B/resolve/c93e56b88723044caa5fb44d752795e41f7a0cc8/tokenizer_config.json"
+          echo "905ca410d792e6ac350c8b3047f49ea51ab5e9a2e83f054226a68cf458112d15  $RUNNER_TEMP/qwen4/tokenizer_config.json" | sha256sum -c -
+          curl --fail --location --proto "=https" --max-time 60 --max-filesize 33554432 --output "$RUNNER_TEMP/qwen4/tiktoken.model" "https://huggingface.co/Qwen/Qwen4-35B-A3B/resolve/c93e56b88723044caa5fb44d752795e41f7a0cc8/tiktoken.model"
+          echo "0962a705e31bbe4a227efd28017240ad97378a5aeb16ea0fa0b818048dda7315  $RUNNER_TEMP/qwen4/tiktoken.model" | sha256sum -c -
+          curl --fail --location --proto "=https" --max-time 60 --max-filesize 33554432 --output "$RUNNER_TEMP/qwen4/encoding_qwen4.py" "https://huggingface.co/Qwen/Qwen4-35B-A3B/resolve/c93e56b88723044caa5fb44d752795e41f7a0cc8/encoding_qwen4.py"
+          echo "65b904c1196040fce39387469b9c94a80d005a031eef441fdcdc282f2ee50ad7  $RUNNER_TEMP/qwen4/encoding_qwen4.py" | sha256sum -c -
+          curl --fail --location --proto "=https" --max-time 60 --max-filesize 33554432 --output "$RUNNER_TEMP/qwen4/tokenizer-compat/tokenizer.json" "https://huggingface.co/Qwen/Qwen4-35B-A3B/resolve/c93e56b88723044caa5fb44d752795e41f7a0cc8/tokenizer-compat/tokenizer.json"
+          echo "acfb8b5f1aefe5b6705cb33f4bd82e0525efcd6c26658f26a15397696983262e  $RUNNER_TEMP/qwen4/tokenizer-compat/tokenizer.json" | sha256sum -c -
+          curl --fail --location --proto "=https" --max-time 60 --max-filesize 33554432 --output "$RUNNER_TEMP/qwen4/tokenizer-compat/tokenizer_config.json" "https://huggingface.co/Qwen/Qwen4-35B-A3B/resolve/c93e56b88723044caa5fb44d752795e41f7a0cc8/tokenizer-compat/tokenizer_config.json"
+          echo "316eca8075beddb07a7b31357de252d0a208b9e550d44ec723459e46c8dafda9  $RUNNER_TEMP/qwen4/tokenizer-compat/tokenizer_config.json" | sha256sum -c -
       - name: Require both recorded tokenizers
         env:
           RELIQUARY_HARNESS_TOKENIZERS: ${{ runner.temp }}/tokenizers/qwen38:${{ runner.temp }}/tokenizers/teutonic
@@ -67,6 +80,7 @@ jobs:
       - id: unit_tests
         env:
           RELIQUARY_HARNESS_TOKENIZERS: ${{ runner.temp }}/tokenizers/qwen38:${{ runner.temp }}/tokenizers/teutonic
+          RELIQUARY_TEST_QWEN4_CHECKPOINT: ${{ runner.temp }}/qwen4
           HF_HUB_OFFLINE: "1"
           TRANSFORMERS_OFFLINE: "1"
         run: uv run --no-sync pytest -q harness/tests
