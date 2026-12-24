@@ -323,8 +323,8 @@ def test_native_renders_the_env_spec_in_qwen4s_format(native, official):
 
 
 def test_native_shows_an_image_env_its_images_turn_after_turn(official):
-    from reliquary_harness.family_renderers import load_native_renderer
     from reliquary_harness.families import FAMILIES
+    from reliquary_harness.family_renderers import load_native_renderer
     from reliquary_harness.loop import play
     from reliquary_harness.native import NATIVE_SENTENCE, content_of, episode_images
 
