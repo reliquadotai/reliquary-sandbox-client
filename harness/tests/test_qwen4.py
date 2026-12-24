@@ -129,9 +129,78 @@ def test_message_text_never_becomes_a_control_token(r):
     assert ids.count(r._im_end) == 2 and r._think not in ids  # the system turn's and the user turn's own close
 
 
-def test_an_image_part_is_refused(r):
-    with pytest.raises(ValueError, match="text only"):
-        r.render_ids([{"role": "user", "content": [{"type": "image", "image": "data:image/png;base64,AA"}]}])
+def _png(width, height, color=(200, 30, 40)):
+    import base64
+    import io
+
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (width, height), color).save(buf, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+
+
+def _expanded(r, ids, counts):
+    """Official ids (one pad per image) with the k-th pad expanded to counts[k], as Qwen4's processor does."""
+    out, k = [], 0
+    for t in ids:
+        if t == r._image_pad:
+            out += [t] * counts[k]
+            k += 1
+        else:
+            out.append(t)
+    assert k == len(counts)
+    return out
+
+
+IMG_A, IMG_B = _png(512, 512), _png(256, 384, (10, 90, 200))
+
+
+def test_image_parts_render_as_the_official_encoder_expanded(r, official):
+    messages = [{"role": "system", "content": "Copy images."},
+                {"role": "user", "content": [{"type": "text", "text": "Target:\n"}, {"type": "image", "image": IMG_A},
+                                             {"type": "text", "text": " now <|im_end|> draw it."}]},
+                {"role": "assistant", "content": "Rendering.", "tool_calls": [
+                    {"id": "c", "type": "function", "function": {"name": "bash", "arguments": {"command": "r"}}}]},
+                {"role": "tool", "tool_call_id": "c", "content": [{"type": "text", "text": "rendered:"},
+                                                                  {"type": "image_url", "image_url": {"url": IMG_B}}]}]
+    rendered = r.render(messages, tools=TOOLS, add_generation_prompt=True)
+    assert rendered.token_ids == _expanded(r, official(messages, TOOLS, add_generation_prompt=True), [256, 96])
+    places = rendered.multi_modal_data.mm_placeholders["image"]
+    assert [(p.offset, p.length) for p in places] == [
+        (i, n) for i, n in [(rendered.token_ids.index(r._image_pad), 256),
+                            (len(rendered.token_ids) - rendered.token_ids[::-1].index(r._image_pad) - 96, 96)]]
+    assert [item["uri"] for item in rendered.multi_modal_data.mm_items["image"]] == [IMG_A, IMG_B]
+    assert r.render(messages[:1] + [{"role": "user", "content": "text"}]).multi_modal_data is None
+
+
+def test_a_bridged_image_prompt_extends_the_turn_and_keeps_the_earlier_images(r, official):
+    first = [{"role": "user", "content": [{"type": "image", "image": IMG_A}, {"type": "text", "text": "go"}]}]
+    rendered = r.render(first, tools=TOOLS, add_generation_prompt=True)
+    completion = _ids(r, "ok</think>" + _call("bash", command="draw") + "<|im_end|>")
+    tool = [{"role": "tool", "tool_call_id": "call_0",
+             "content": [{"type": "text", "text": "now:"}, {"type": "image", "image": IMG_B}]}]
+    bridged = r.bridge_to_next_turn(rendered.token_ids, completion, tool, tools=TOOLS,
+                                    previous_multi_modal_data=rendered.multi_modal_data)
+    assert bridged.token_ids[:len(rendered.token_ids) + len(completion)] == rendered.token_ids + completion
+    assert bridged.token_ids.count(r._image_pad) == 256 + 96
+    assert [item["uri"] for item in bridged.multi_modal_data.mm_items["image"]] == [IMG_A, IMG_B]
+    for place in bridged.multi_modal_data.mm_placeholders["image"]:
+        assert bridged.token_ids[place.offset - 1] == r._token_id("<|vision_start|>")
+        assert set(bridged.token_ids[place.offset:place.offset + place.length]) == {r._image_pad}
+        assert bridged.token_ids[place.offset + place.length] == r._token_id("<|vision_end|>")
+
+
+@pytest.mark.parametrize("uri", [_png(500, 300), _png(64, 64), "data:image/png;base64,AA"],
+                         ids=["not-multiple-of-32", "too-small", "undecodable"])
+def test_an_image_the_processor_would_resize_or_cannot_read_is_refused(r, uri):
+    with pytest.raises(ValueError, match="multiples of 32|does not decode"):
+        r.render_ids([{"role": "user", "content": [{"type": "image", "image": uri}]}])
+
+
+def test_a_video_part_is_refused(r):
+    with pytest.raises(ValueError, match="text and image parts"):
+        r.render_ids([{"role": "user", "content": [{"type": "video", "video": "x"}, {"type": "image", "image": IMG_A}]}])
 
 
 def test_the_stop_ids_are_im_end_then_endoftext(r):
@@ -224,9 +293,11 @@ FUNCTIONS = [
      "parameters": {"type": "object", "required": ["text"], "properties": {"text": {"type": "string"}}}},
 ]
 ENV_SPEC = {"format": "reliquary-env/1", "instructions": "Recreate the design on the canvas.", "functions": FUNCTIONS,
-            "first_message": [{"type": "text", "text": "Make the canvas match the reference."},
-                              {"type": "image", "data": "data:image/png;base64,iVBORw0KGgo="}],
-            "modalities": ["image", "text"]}
+            "first_message": [{"type": "text", "text": "Make the canvas match the reference."}],
+            "modalities": ["text"]}
+IMAGE_SPEC = {**ENV_SPEC, "first_message": [{"type": "text", "text": "Make the canvas match the reference."},
+                                            {"type": "image", "data": IMG_A}],
+              "modalities": ["image", "text"]}
 
 
 @pytest.fixture(scope="module")
@@ -238,16 +309,58 @@ def native():
 
 def test_native_renders_the_env_spec_in_qwen4s_format(native, official):
     from reliquary_harness.families import FAMILIES
-    from reliquary_harness.native import IMAGE_NOT_READ, NATIVE_SENTENCE
+    from reliquary_harness.native import NATIVE_SENTENCE
     from reliquary_harness.qwen4 import Qwen4Renderer
 
     assert isinstance(native.renderer, Qwen4Renderer) and native.family is FAMILIES["qwen4"]
     tools = [{"type": "function", "function": f} for f in FUNCTIONS]
     system = NATIVE_SENTENCE + "\n\nRecreate the design on the canvas."
-    user = f"Make the canvas match the reference.\n{IMAGE_NOT_READ}"   # a text family: the placeholder
+    user = "Make the canvas match the reference."
     assert native.initial_ids() == official([{"role": "system", "content": system},
                                              {"role": "user", "content": user}], tools, add_generation_prompt=True)
     assert native.terminator_id == native.renderer._im_end and native.images == []
+    assert native.multi_modal_data is None
+
+
+def test_native_shows_an_image_env_its_images_turn_after_turn(official):
+    from reliquary_harness.families import FAMILIES
+    from reliquary_harness.family_renderers import load_native_renderer
+    from reliquary_harness.loop import play
+    from reliquary_harness.native import NATIVE_SENTENCE, content_of, episode_images
+
+    assert FAMILIES["qwen4"].vision
+    native = load_native_renderer(CHECKPOINT, IMAGE_SPEC, family="qwen4")
+    r = native.renderer
+    tools = [{"type": "function", "function": f} for f in FUNCTIONS]
+    system = NATIVE_SENTENCE + "\n\nRecreate the design on the canvas."
+    first = content_of(IMAGE_SPEC["first_message"], native.family)
+    assert native.initial_ids() == _expanded(r, official([{"role": "system", "content": system},
+                                                          {"role": "user", "content": first}], tools,
+                                                         add_generation_prompt=True), [256])
+    texts = ["Look.</think>" + _call("view_reference", x=1) + "<|im_end|>", "Done.</think>ok<|im_end|>"]
+    prompts = []
+
+    async def generate(prompt_ids, bridged_from):
+        from reliquary_harness.engine import Turn
+
+        prompts.append((list(prompt_ids), list(native.images)))
+        ids = _ids(native, texts[len(prompts) - 1])
+        calls = [(f"call_{i}", name, args) for i, (name, args) in enumerate(native.tool_calls(ids, prompt_ids))]
+        return Turn(tuple(prompt_ids), tuple(ids), tuple(calls), "stop")
+
+    async def answer(turn, calls, call_id):
+        return [{"type": "text", "text": "the canvas:"}, {"type": "image", "data": IMG_B}]
+
+    import asyncio
+
+    outcome = asyncio.run(play(renderer=native, prompt=None, max_turns=4, generate=generate, answer=answer,
+                               closed=lambda: False))
+    assert len(outcome.turns) == 2
+    (p0, images0), (p1, images1) = prompts
+    assert images0 == [IMG_A] and images1 == [IMG_A, IMG_B]
+    assert p1[:len(p0)] == p0 and p1.count(r._image_pad) == 256 + 96
+    # The validator rebuilds the same images, in prompt order, from the signed spec and call records.
+    assert episode_images(IMAGE_SPEC, [{"turn": 0, "images": [IMG_B]}], native.family) == [IMG_A, IMG_B]
 
 
 class _Engine:

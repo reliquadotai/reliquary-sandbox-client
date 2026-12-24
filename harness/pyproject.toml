@@ -7,10 +7,12 @@ requires-python = ">=3.11"
 license = "MIT"
 dependencies = []
 [project.optional-dependencies]
-# The Qwen3.8 renderer the bash-vf-b2e4e81 spec renders with (and its engine client).
-qwen = ["renderers==0.1.11"]
+# The Qwen3.8 renderer the bash-vf-b2e4e81 spec renders with (and its engine client); pillow reads an image's size
+# for the Qwen4 renderer.
+qwen = ["renderers==0.1.11", "pillow>=12.2.0"]
 # tiktoken: the Qwen4 tests compute the official encoder's ids.
-dev = ["pytest>=8,<10", "pytest-asyncio>=0.23,<2", "renderers[transformers]==0.1.11", "tiktoken>=0.7,<1"]
+dev = ["pytest>=8,<10", "pytest-asyncio>=0.23,<2", "renderers[transformers]==0.1.11", "tiktoken>=0.7,<1",
+       "pillow>=12.2.0"]
 [build-system]
 requires = ["hatchling>=1.27,<2"]
 build-backend = "hatchling.build"
