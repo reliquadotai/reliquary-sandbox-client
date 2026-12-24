@@ -14,7 +14,10 @@ disabled (a `<|im_end|>` in a tool output stays text). Layout, reasoning effort 
 History keeps its reasoning (the encoder's `preserve_thinking` default), so a turn's next prompt is its own
 prompt and sampled ids, closed, then the tool turns and the generation prompt (`bridge_to_next_turn`): every
 prompt extends the one before it. Calls are read as Qwen4's own tool parser reads them (`qwen4_detector.py`:
-values verbatim, typed by the tool's schema). Text only: an image or other media part is refused.
+values verbatim, typed by the tool's schema). Images: a user or tool message's image part renders as Qwen4's
+processor expands it, `<|vision_start|>` + N x `<|image_pad|>` + `<|vision_end|>` with N = (w/32)(h/32); an image's
+sides must be multiples of 32 within the processor's pixel bounds (never resized), so N is the image's own. A
+message without an image part renders as before, byte for byte. Other media parts are refused.
 
 Importing it registers the `qwen4` family (the package's `__init__` does), so that no byte of the modules
 native@1's digest covers changes: every other digest stays. The entry carries this module's sha256, which
@@ -33,6 +36,9 @@ from . import families as _families
 
 IM_START, IM_END, THINK_O, THINK_C = "<|im_start|>", "<|im_end|>", "<think>", "</think>"
 TOOL_CALL_O, TOOL_CALL_C = "<tool_call>", "</tool_call>"
+VISION_START, VISION_END, IMAGE_PAD = "<|vision_start|>", "<|vision_end|>", "<|image_pad|>"
+IMAGE_FACTOR = 32                         # patch 16 x spatial merge 2: one token per 32x32 pixels
+MIN_PIXELS, MAX_PIXELS = 65536, 16777216  # the image processor's size bounds (preprocessor_config.json)
 EFFORTS = ("xhigh", "high", "low", "off")
 TOOLS_PROSE = ("# Tools\n\nYou may call one or more functions to assist with the user query.\n\n"
                "You are provided with function signatures within <tools></tools> XML tags:\n<tools>\n")
@@ -65,6 +71,58 @@ def _text(content: Any) -> str:
                                  if isinstance(part, dict) else "unexpected content part")
         return "".join(out)
     return json.dumps(content, ensure_ascii=False)
+
+
+def _image_uri(part: dict) -> str | None:
+    """The data URI of an image part (`{type: image, image}` as native@1 gives it, or `{type: image_url}`)."""
+    if part.get("type") == "image":
+        return part.get("image") if isinstance(part.get("image"), str) else None
+    if part.get("type") == "image_url" and isinstance(part.get("image_url"), dict):
+        return part["image_url"].get("url")
+    return None
+
+
+def image_tokens(uri: str) -> int:
+    """How many `<|image_pad|>` an image expands to; ValueError for an image the processor would resize."""
+    import base64
+    import io
+
+    from PIL import Image
+
+    from .images import is_image_uri
+
+    if not is_image_uri(uri):
+        raise ValueError("an image part holds an inline image data URI")
+    try:
+        width, height = Image.open(io.BytesIO(base64.b64decode(uri.split(",", 1)[1]))).size
+    except Exception as exc:  # noqa: BLE001 - any undecodable image is the env's error
+        raise ValueError(f"an image part does not decode: {exc}") from None
+    if width % IMAGE_FACTOR or height % IMAGE_FACTOR or not MIN_PIXELS <= width * height <= MAX_PIXELS:
+        raise ValueError(f"a {width}x{height} image: sides are multiples of {IMAGE_FACTOR} and the area is within "
+                         f"[{MIN_PIXELS}, {MAX_PIXELS}] pixels")
+    return (width // IMAGE_FACTOR) * (height // IMAGE_FACTOR)
+
+
+def has_image(content: Any) -> bool:
+    return isinstance(content, list) and any(isinstance(p, dict) and p.get("type") in ("image", "image_url")
+                                             for p in content)
+
+
+def _media_data(previous, media: list):
+    """The prompt's images as a `MultiModalData` sidecar, the previous turns' then these ((offset, count, URI));
+    no pixels (the engine processes the URIs). None for a prompt without images, as for text."""
+    if previous is None and not media:
+        return None
+    from renderers.base import MultiModalData, PlaceholderRange
+
+    hashes = list((previous.mm_hashes.get("image") or []) if previous is not None else [])
+    places = list((previous.mm_placeholders.get("image") or []) if previous is not None else [])
+    items = list((previous.mm_items.get("image") or []) if previous is not None else [])
+    for offset, count, uri in media:
+        hashes.append(hashlib.sha256(uri.encode()).hexdigest()[:32])
+        places.append(PlaceholderRange(offset=offset, length=count))
+        items.append({"uri": uri})
+    return MultiModalData(mm_hashes={"image": hashes}, mm_placeholders={"image": places}, mm_items={"image": items})
 
 
 def _value(value: Any) -> str:
@@ -113,6 +171,7 @@ class Qwen4Renderer:
         self._endoftext = self._token_id("<|endoftext|>")
         self._think, self._think_end = self._token_id(THINK_O), self._token_id(THINK_C)
         self._tool_call, self._tool_call_end = self._token_id(TOOL_CALL_O), self._token_id(TOOL_CALL_C)
+        self._image_pad = self._token_id(IMAGE_PAD)
 
     def _token_id(self, token: str) -> int:
         tid = self._tokenizer.convert_tokens_to_ids(token)
@@ -151,22 +210,51 @@ class Qwen4Renderer:
             self._sp(out, TOOL_CALL_C)
         self._sp(out, f"{IM_END}\n")
 
-    def _message(self, out: list[int], message: dict) -> None:
+    def _message(self, out: list[int], message: dict, media: list | None = None) -> None:
         role = message.get("role")
         if role == "developer":
             role = "system"
-        if role in ("system", "user"):
-            self._sp(out, f"{IM_START}{role}\n")
+        if role == "system":
+            self._sp(out, f"{IM_START}system\n")
             self._dt(out, _text(message.get("content")))
+            self._sp(out, f"{IM_END}\n")
+        elif role == "user":
+            self._sp(out, f"{IM_START}user\n")
+            self._content(out, message.get("content"), media)
             self._sp(out, f"{IM_END}\n")
         elif role == "tool":
             self._sp(out, f"{IM_START}tool\n")
-            self._dt(out, _text(message.get("content")))
+            self._content(out, message.get("content"), media)
             self._sp(out, f"\n{IM_END}\n")
         elif role == "assistant":
             self._assistant(out, message)
         else:
             raise ValueError(f"unsupported message role {role!r}")
+
+    def _content(self, out: list[int], content: Any, media: list | None = None) -> None:
+        """A user or tool message's content: as text, or (with an image part) part by part as the encoder
+        segments it, each text part on its own and each image expanded; each image's (offset, count, URI) goes
+        to ``media``."""
+        if not has_image(content):
+            self._dt(out, _text(content))
+            return
+        for part in content:
+            if isinstance(part, str):
+                self._dt(out, part)
+            elif part.get("type") == "text":
+                self._dt(out, part.get("text") or "")
+            elif part.get("type") in ("image", "image_url"):
+                uri = _image_uri(part)
+                if uri is None:
+                    raise ValueError("an image part holds an inline image data URI")
+                n = image_tokens(uri)
+                self._sp(out, VISION_START)
+                if media is not None:
+                    media.append((len(out), n, uri))
+                out.extend([self._image_pad] * n)
+                self._sp(out, VISION_END)
+            else:
+                raise ValueError(f"the Qwen4 renderer reads text and image parts, not a {part.get('type')!r} part")
 
     def _assistant(self, out: list[int], message: dict) -> None:
         # One tight think block per historical turn; reasoning and content lose their outer whitespace.
@@ -212,13 +300,15 @@ class Qwen4Renderer:
             render(ids)
             indices.extend([k] * (len(ids) - start))
 
+        media: list = []
         emit(-1, lambda out: self._system(out, f"Reasoning effort is set to {self.effort}.", tools))
         for k, message in enumerate(messages):
-            emit(k, lambda out, m=message: self._message(out, m))
+            emit(k, lambda out, m=message: self._message(out, m, media))
         if add_generation_prompt:
             emit(-1, self._generation_prompt)
         return RenderedTokens(token_ids=ids, message_indices=indices,
-                              message_roles=[m.get("role") or "" for m in messages])
+                              message_roles=[m.get("role") or "" for m in messages],
+                              multi_modal_data=_media_data(None, media))
 
     def render_ids(self, messages, *, tools=None, add_generation_prompt: bool = False) -> list[int]:
         return self.render(messages, tools=tools, add_generation_prompt=add_generation_prompt).token_ids
@@ -232,21 +322,21 @@ class Qwen4Renderer:
 
         if not previous_prompt_ids or not new_messages or any(m.get("role") == "assistant" for m in new_messages):
             return None
-        if previous_multi_modal_data is not None:
-            return None
         ids = trim_to_turn_close(list(previous_prompt_ids), list(previous_completion_ids),
                                  {self._im_end, self._endoftext}, synthesize_close=self._im_end)
         self._sp(ids, "\n")                           # the closed turn's trailing newline
         indices = [-1] * len(ids)
+        media: list = []
         for k, message in enumerate(new_messages):
             mark = len(ids)
-            self._message(ids, message)
+            self._message(ids, message, media)
             indices += [k] * (len(ids) - mark)
         mark = len(ids)
         self._generation_prompt(ids)
         indices += [-1] * (len(ids) - mark)
         return RenderedTokens(token_ids=ids, message_indices=indices,
-                              message_roles=[m.get("role") or "" for m in new_messages])
+                              message_roles=[m.get("role") or "" for m in new_messages],
+                              multi_modal_data=_media_data(previous_multi_modal_data, media))
 
     def _decode(self, ids) -> str:
         return self._tokenizer.decode(list(ids), skip_special_tokens=False) if ids else ""
@@ -389,8 +479,8 @@ class ModuleFamily(_families.Family):
 
 
 QWEN4_RENDERER = "reliquary-harness:qwen4@1"
-QWEN4 = ModuleFamily("qwen4", QWEN4_RENDERER, False, hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
-"""Text only: the engine client sends no Qwen4 image features."""
+QWEN4 = ModuleFamily("qwen4", QWEN4_RENDERER, True, hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
+"""Reads images: native@1 shows an env's image blocks as images (a text env renders as before)."""
 
 
 def register() -> None:
@@ -402,5 +492,5 @@ def register() -> None:
 
 register()
 
-__all__ = ["EFFORTS", "QWEN4", "QWEN4_RENDERER", "ModuleFamily", "Qwen4Renderer", "build_renderer", "register",
-           "tokenizer_dir"]
+__all__ = ["EFFORTS", "IMAGE_PAD", "QWEN4", "QWEN4_RENDERER", "ModuleFamily", "Qwen4Renderer", "build_renderer",
+           "has_image", "image_tokens", "register", "tokenizer_dir"]

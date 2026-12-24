@@ -28,11 +28,11 @@ from reliquary_harness.spec import (
 )
 
 
-def test_the_families_are_qwen38_text_qwen35_vision_and_qwen4_text():
+def test_the_families_are_qwen38_text_qwen35_and_qwen4_vision():
     sha = hashlib.sha256((spec_module._package_dir() / "qwen4.py").read_bytes()).hexdigest()
     assert FAMILIES == {"qwen38": Family("qwen38", "renderers:qwen38@0.1.11", False),
                         "qwen35": Family("qwen35", "renderers:qwen35@0.1.11", True),
-                        "qwen4": ModuleFamily("qwen4", "reliquary-harness:qwen4@1", False, sha)}
+                        "qwen4": ModuleFamily("qwen4", "reliquary-harness:qwen4@1", True, sha)}
     assert MODEL_PREFIXES == (("Qwen/Qwen3.8-", "qwen38"), ("Qwen/Qwen3.5-", "qwen35"), ("Qwen/Qwen4-", "qwen4"))
     assert get_family("qwen35") is FAMILIES["qwen35"]
     with pytest.raises(ValueError, match="gemma4"):
