@@ -20,7 +20,7 @@ def test_the_pinned_constants():
     assert ENV_SPEC_FORMAT == "reliquary-env/1"
     assert MAX_ENV_SPEC_BYTES == 8 * 1024**2
     assert (MAX_FUNCTIONS, MAX_FIRST_MESSAGE_IMAGES) == (256, 8)
-    assert ROUTES == frozenset({"exec", "step", "mcp"})
+    assert ROUTES == frozenset({"exec", "step", "mcp", "task"})
 
 
 def test_a_well_formed_env_spec_is_accepted():

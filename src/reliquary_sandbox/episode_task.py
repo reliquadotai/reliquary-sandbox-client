@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -324,6 +324,14 @@ class SandboxTask:
     control_tools: tuple[str, ...] = DEFAULT_CONTROL_TOOLS
     """Tools that switch or reset the task (`control_tools`): never offered, and a call to one is refused before
     it reaches the env, a `step` action calling one included."""
+    tool_command: Callable[[str, Mapping[str, Any]], Sequence[str]] | None = None
+    """The program a call of a function routed `task` runs in the agent's box (a customer task's own tool: its
+    in-box runner), from the function's name and arguments; set when a route is `task`."""
+    tool_user: str | None = None
+    """The numeric `uid:gid` that program runs as: never the agent's, so what only it can read (a customer
+    version's grading files) stays closed to the agent; set with `tool_command`."""
+    tool_env: Mapping[str, str] = field(default_factory=dict)
+    """That program's environment (never the agent's `env`)."""
 
     def __post_init__(self) -> None:
         if (self.env_spec is None) != (self.function_routes is None):
@@ -334,6 +342,12 @@ class SandboxTask:
             if (not isinstance(routes, Mapping) or tuple(sorted(routes)) != function_names(self.env_spec)
                     or not all(route in ROUTES for route in routes.values())):
                 raise ValueError(f"function_routes must map each env spec function to one of {sorted(ROUTES)}")
+            if "task" in routes.values() and (self.tool_command is None or not self.tool_user):
+                raise ValueError("a function routed `task` needs tool_command and tool_user")
+        if (self.tool_command is None) != (self.tool_user is None):
+            raise ValueError("tool_command and tool_user are set together")
+        if self.tool_user is not None and (self.tool_user == self.user or self.tool_user.split(":")[0] == "0"):
+            raise ValueError("tool_user is neither the agent's user nor root")
         if not isinstance(self.services, tuple) or not all(
                 isinstance(svc, TaskService) for svc in self.services):
             raise TypeError("services must be a tuple of TaskService")

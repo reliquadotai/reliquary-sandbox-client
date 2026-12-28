@@ -18,8 +18,9 @@ MAX_ENV_SPEC_BYTES = 8 * 1024**2
 """Bound on the canonical JSON of a spec."""
 MAX_FUNCTIONS = 256
 MAX_FIRST_MESSAGE_IMAGES = 8
-ROUTES = frozenset({"exec", "step", "mcp"})
-"""How the gateway runs a function: a command in the box, an OpenEnv action, an MCP call."""
+ROUTES = frozenset({"exec", "step", "mcp", "task"})
+"""How the gateway runs a function: a command in the box, an OpenEnv action, an MCP call, a tool of a customer
+task (its in-box runner, as the grader uid)."""
 
 FUNCTION_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,63}")
 DATA_URI = re.compile(r"data:image/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}")

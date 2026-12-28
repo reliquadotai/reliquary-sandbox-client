@@ -6,7 +6,8 @@ A `reliquary-tools/3` session signs the spec in record 0; the routes stay with t
   (`control_tools`: the version's, else `DEFAULT_CONTROL_TOOLS`), never offered;
 * an OpenEnv task without: one `step` function (the task's `action_schema` as its parameters, else an
   open object), routed `step`;
-* a Harbor or verifiers task: `bash`, and `edit` when its legacy tools have it, routed `exec`.
+* a Harbor or verifiers task: `bash`, and `edit` when its legacy tools have it, routed `exec`; a verifiers task's
+  own tools (its declaration's `tools`, methods marked `@vf.tool`) after them, routed `task`.
 
 The first message is the task's one user turn, its inline images cut out as image blocks.
 
@@ -131,7 +132,24 @@ def _functions(declared: Mapping, tools: Iterable[str], control_tools: Iterable[
         return [step], {"step": "step"}
     offered = [BASH_TOOL] + ([EDIT_TOOL] if "edit" in set(tools) else [])
     functions = [copy.deepcopy(tool["function"]) for tool in offered]
-    return functions, {f["name"]: "exec" for f in functions}
+    routes = {f["name"]: "exec" for f in functions}
+    own = declared.get("tools")
+    if own:
+        if declared.get("format") not in (None, "verifiers"):
+            raise _NoSpec("only a verifiers task declares its own tools")
+        if not isinstance(own, list) or len(own) + len(functions) > MAX_FUNCTIONS:
+            raise _NoSpec(f"its tools are not a list of at most {MAX_FUNCTIONS} functions")
+        bound = _Inlined(MAX_ENV_SPEC_BYTES)
+        for tool in own:
+            if not isinstance(tool, Mapping) or set(tool) != {"name", "description", "parameters"}:
+                raise _NoSpec("a declared tool is {name, description, parameters}")
+            if tool["name"] in routes:
+                raise _NoSpec(f"a declared tool is named {tool['name']!r}, as another function")
+            bound.add(tool["parameters"])
+            functions.append({"name": tool["name"], "description": tool["description"],
+                              "parameters": copy.deepcopy(tool["parameters"])})
+            routes[tool["name"]] = "task"
+    return functions, routes
 
 
 def build_env_spec_explained(declared: Mapping, *, tools: Iterable[str] = ("bash", "edit"),
