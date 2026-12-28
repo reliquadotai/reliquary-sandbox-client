@@ -255,3 +255,38 @@ def test_bad_control_tools_give_no_env_spec_never_raise():
 def test_control_tools_do_not_touch_a_step_or_shell_task():
     assert build_env_spec(openenv(action_schema=ACTION_SCHEMA), control_tools=["step"])[1] == {"step": "step"}
     assert sorted(build_env_spec(harbor(), control_tools=["bash"])[1]) == ["bash", "edit"]
+
+
+CHECK = {"name": "check", "description": "Tells how close the answer is.",
+         "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"],
+                        "additionalProperties": False}}
+
+
+def verifiers_task(**fields):
+    return {k: v for k, v in harbor(**fields).items() if k != "format"}
+
+
+def test_a_verifiers_task_offers_its_own_tools_routed_to_the_task():
+    spec, routes = build_env_spec(verifiers_task(tools=[CHECK]))
+    assert [f["name"] for f in spec["functions"]] == ["bash", "edit", "check"]
+    assert spec["functions"][2] == CHECK
+    assert routes == {"bash": "exec", "edit": "exec", "check": "task"}
+    assert build_env_spec(verifiers_task(tools=[]))[1] == {"bash": "exec", "edit": "exec"}
+
+
+@pytest.mark.parametrize("tools, reason", [
+    ([{**CHECK, "name": "bash"}], "as another function"),
+    ([{**CHECK, "extra": 1}], "{name, description, parameters}"),
+    ([CHECK, CHECK], "as another function"),
+    ([{**CHECK, "name": "a b"}], "env spec does not read"),
+    ({"check": CHECK}, "not a list"),
+    ([CHECK] * 255, "not a list of at most 256"),
+])
+def test_tools_a_session_cannot_offer_give_no_env_spec(tools, reason):
+    built, why = build_env_spec_explained(verifiers_task(tools=tools))
+    assert built is None and reason in why, why
+
+
+def test_only_a_verifiers_task_declares_tools():
+    built, why = build_env_spec_explained(harbor(tools=[CHECK]))
+    assert built is None and "only a verifiers task" in why
